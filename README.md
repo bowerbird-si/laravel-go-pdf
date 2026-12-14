@@ -70,6 +70,7 @@ Every deliberate difference is tracked in [`parity.toml`](parity.toml) alongside
 - **Filename control characters**: `Download` and `Stream` reject `\r`, `\n`, `\0`, `/`, and `\` with `pdf.ErrInvalidFilename` rather than percent-encoding control characters.
 - **Legacy `DOMPDF_*` defines and font subsetting**: use typed `laravelpdf.Config` / `PDF_*` env vars instead of PHP defines; `EnableFontSubsetting` is accepted for compatibility while eligible TrueType fonts are embedded in full with `/ToUnicode` CMaps.
 - **CSS background-image safety caps**: degenerate tiles (`< 0.01 pt`) and grids exceeding 4,096 tiles per box fragment or 16,384 tiles per document are skipped silently; multiple layers, CSS gradients, `background-attachment`, `background-clip`, and `background-origin` are ignored.
+- **Paper geometry (`statement` and custom landscape origin)**: `statement` resolves to `396 × 612 pt` (half-letter) rather than falling back to Letter, and non-zero-origin custom landscape rectangles rotate around their retained lower-left origin `(x1, y1)`.
 - **Extensions over PHP**: supports plain confined paths in `LoadFile` without `file://`, CSS `@page` margin boxes (`counter(page)` / `counter(pages)`), inline `<svg>`, and opt-in heading bookmarks (`SetOutline(true)`).
 
 ## Installation and configuration

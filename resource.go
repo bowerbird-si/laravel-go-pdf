@@ -514,8 +514,14 @@ func ValidateRemoteURLWithAddressesContext(ctx context.Context, rawURL string, o
 	if literalIP, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{literalIP}
 	} else {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, wrapError(ErrResourceDenied, fmt.Sprintf("remote host %q resolution cancelled", host), err)
+		}
 		resolved, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, nil, wrapError(ErrResourceDenied, fmt.Sprintf("remote host %q resolution cancelled", host), ctxErr)
+			}
 			return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("remote host %q could not be resolved", host))
 		}
 		ips = resolved

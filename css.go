@@ -311,11 +311,12 @@ type fontFaceRule struct {
 }
 
 type cssDeclaration struct {
-	property  string
-	value     string
-	important bool
-	bgImage   *bgDeclImage
-	bgShort   []bgToken
+	property     string
+	value        string
+	important    bool
+	bgImage      *bgDeclImage
+	bgShort      []bgToken
+	fontFamilies []string
 }
 
 type bgDeclImage struct {
@@ -833,7 +834,12 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 
 	if rawStyle, ok := dom.attr(nodeID, "style"); ok {
 		cleaned := stripCSSComments(rawStyle)
-		inlineBudget := work.remaining
+		const maxInlineStyleDecls = 256
+		inlineBudget := maxInlineStyleDecls
+		if work.remaining < inlineBudget {
+			inlineBudget = work.remaining
+		}
+		startBudget := inlineBudget
 		decls, err := parseDeclarationsBounded(cleaned, &inlineBudget, func(declIdx, tokIdx int, raw string) (bgDeclImage, bool) {
 			key := inlineURLKey{nodeID: nodeID, decl: declIdx, tok: tokIdx}
 			if cached, found := work.inlineURLs[key]; found {
@@ -856,8 +862,8 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 		if err != nil {
 			return computedStyle{}, err
 		}
-		work.remaining = inlineBudget
-		if err := work.charge(len(decls)); err != nil {
+		used := startBudget - inlineBudget
+		if err := work.charge(used + len(decls)); err != nil {
 			return computedStyle{}, err
 		}
 		for idx, decl := range decls {
@@ -1251,7 +1257,10 @@ func applyDeclaration(decl *cssDeclaration, style *computedStyle, em, rootEm, dp
 			style.borderCollapse = false
 		}
 	case "font-family":
-		fams := parseFontFamilies(val)
+		fams := decl.fontFamilies
+		if len(fams) == 0 {
+			fams = parseFontFamilies(val)
+		}
 		if len(fams) > 0 {
 			style.fontFamilies = fams
 		}
@@ -1516,6 +1525,8 @@ func parseDeclarationsBounded(body string, remaining *int, urlHook func(declIdx,
 			if toks, ok := parseBackgroundShorthandTokens(val, declIdx, urlHook); ok {
 				decl.bgShort = toks
 			}
+		} else if prop == "font-family" {
+			decl.fontFamilies = parseFontFamilies(val)
 		}
 		decls = append(decls, decl)
 		declIdx++
@@ -2654,9 +2665,13 @@ func splitBackgroundTokens(val string) []string {
 	return tokens
 }
 
+const maxCSSFontFamilies = 16
+
 func parseFontFamilies(val string) []string {
 	var out []string
-	for _, part := range splitTopLevel(val, ',') {
+	start := 0
+	parenDepth := 0
+	emit := func(part string) bool {
 		t := strings.TrimSpace(part)
 		if len(t) >= 2 && ((t[0] == '"' && t[len(t)-1] == '"') || (t[0] == '\'' && t[len(t)-1] == '\'')) {
 			t = t[1 : len(t)-1]
@@ -2664,8 +2679,31 @@ func parseFontFamilies(val string) []string {
 		t = strings.TrimSpace(t)
 		if t != "" {
 			out = append(out, t)
+			if len(out) >= maxCSSFontFamilies {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c == '"' || c == '\'' {
+			skipCSSQuoted(val, &i)
+			i--
+			continue
+		}
+		if c == '(' {
+			parenDepth++
+		} else if c == ')' && parenDepth > 0 {
+			parenDepth--
+		} else if c == ',' && parenDepth == 0 {
+			if !emit(val[start:i]) {
+				return out
+			}
+			start = i + 1
 		}
 	}
+	emit(val[start:])
 	return out
 }
 

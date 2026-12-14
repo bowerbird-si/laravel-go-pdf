@@ -272,14 +272,8 @@ func TestConformanceAdapterAll19Cases(t *testing.T) {
 			if err != nil {
 				t.Fatalf("case %s: Output failed: %v", c.ID, err)
 			}
-			if !bytes.Contains(data, []byte("Plain file")) && !bytes.Contains(data, []byte("Local")) {
-				if rawProbes, ok := c.Input["text_probes"].([]any); ok {
-					for _, probe := range rawProbes {
-						if !bytes.Contains(data, []byte(probe.(string))) {
-							t.Errorf("case %s: rendered PDF missing probe %q", c.ID, probe.(string))
-						}
-					}
-				}
+			if !bytes.Contains(data, []byte("Local document")) {
+				t.Errorf("case %s: rendered PDF missing expected text 'Local document'", c.ID)
 			}
 
 		case "load-from-view":

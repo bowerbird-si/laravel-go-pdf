@@ -864,7 +864,7 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 	var cur layoutLine
 	lastWasSpace := true
 
-	flushLine := func(minH float64) error {
+	flushLine := func(minH float64, resetSpace bool) error {
 		if err := e.chargeLineWork(); err != nil {
 			return err
 		}
@@ -887,7 +887,9 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 		cur.pieces = cur.pieces[:0]
 		cur.width = 0
 		cur.height = 0
-		lastWasSpace = true
+		if resetSpace {
+			lastWasSpace = true
+		}
 		return nil
 	}
 
@@ -896,11 +898,14 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 			return err
 		}
 		if allowWrap && len(cur.pieces) > 0 && cur.width+p.w > maxW+0.5 {
-			if err := flushLine(p.lineHeight); err != nil {
+			// Preserve lastWasSpace when wrapping a non-space token so whitespace
+			// following this wrapped word is not suppressed on the new line.
+			isSpace := p.kind == pieceText && strings.TrimSpace(p.text) == ""
+			if err := flushLine(p.lineHeight, isSpace); err != nil {
 				return err
 			}
 			// Skip leading space on wrapped line.
-			if p.kind == pieceText && strings.TrimSpace(p.text) == "" {
+			if isSpace {
 				return nil
 			}
 		}
@@ -921,7 +926,7 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 	for _, it := range items {
 		switch it.kind {
 		case inlineLineBreak:
-			if err := flushLine(it.lineHeight); err != nil {
+			if err := flushLine(it.lineHeight, true); err != nil {
 				return err
 			}
 		case inlineImage:
@@ -952,7 +957,7 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 						hasMore = false
 					}
 					if !first {
-						if err := flushLine(it.lineHeight); err != nil {
+						if err := flushLine(it.lineHeight, true); err != nil {
 							return err
 						}
 					}
@@ -999,7 +1004,7 @@ func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine 
 	}
 
 	if len(cur.pieces) > 0 {
-		if err := flushLine(0); err != nil {
+		if err := flushLine(0, true); err != nil {
 			return err
 		}
 	}

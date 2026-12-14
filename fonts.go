@@ -233,7 +233,15 @@ func (r *fontRegistry) registerRawWithBudget(family string, bold, italic bool, d
 	sum := sha256.Sum256(data)
 	shared, cached := r.byHash[sum]
 	if !cached {
-		parsed, errMsg := parseSFNT(data)
+		if budget != nil {
+			if err := budget.chargeRetainedAsset(len(data)); err != nil {
+				return err
+			}
+		}
+		// Clone once BEFORE parsing so all parsed table slices (hmtx, cmap) reference
+		// the owned immutable buffer rather than retaining the caller/resolver buffer.
+		owned := slices.Clone(data)
+		parsed, errMsg := parseSFNT(owned)
 		if errMsg != "" {
 			*diagnostics = append(*diagnostics, Diagnostic{
 				Kind:    DiagnosticFont,
@@ -241,13 +249,8 @@ func (r *fontRegistry) registerRawWithBudget(family string, bold, italic bool, d
 			})
 			return nil
 		}
-		if budget != nil {
-			if err := budget.chargeRetainedAsset(len(data)); err != nil {
-				return err
-			}
-		}
 		shared = &sharedFontPayload{
-			data:   slices.Clone(data),
+			data:   owned,
 			parsed: parsed,
 		}
 		r.byHash[sum] = shared
@@ -488,9 +491,9 @@ func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRe
 		}
 		var candidates []string
 		for {
-			chunkSize := entriesLeft + 1
-			if chunkSize > 256 {
-				chunkSize = 256
+			chunkSize := 256
+			if entriesLeft < 256 {
+				chunkSize = entriesLeft + 1
 			}
 			dirEntries, readErr := dirFile.ReadDir(chunkSize)
 			for _, ent := range dirEntries {
@@ -731,9 +734,18 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 	if 4+numSubtables*8 > cmapLen {
 		return
 	}
+	visited := make(map[uint64]bool)
+	validationBudget := 100_000
 	for i := uint64(0); i < numSubtables; i++ {
+		if validationBudget <= 0 {
+			break
+		}
 		rec := int(4 + i*8)
 		off := uint64(binary.BigEndian.Uint32(cmap[rec+4 : rec+8]))
+		if visited[off] {
+			continue
+		}
+		visited[off] = true
 		if off >= cmapLen || cmapLen-off < 2 {
 			continue
 		}
@@ -743,10 +755,11 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 		if format == 12 && subLen >= 16 && len(f.cmapFormat12) == 0 {
 			numGroupsU := uint64(binary.BigEndian.Uint32(sub[12:16]))
 			maxGroups := (subLen - 16) / 12
-			if numGroupsU == 0 || numGroupsU > maxGroups || numGroupsU > 100_000 {
+			if numGroupsU == 0 || numGroupsU > maxGroups || numGroupsU > uint64(validationBudget) {
 				continue
 			}
 			numGroups := int(numGroupsU)
+			validationBudget -= numGroups
 			groups := make([]cmapGroup12, 0, numGroups)
 			valid := true
 			for g := 0; g < numGroups; g++ {
@@ -775,6 +788,9 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 				continue
 			}
 			segCount := int(segCountX2 / 2)
+			if segCount > validationBudget {
+				continue
+			}
 			endCodesOff := uint64(14)
 			startCodesOff := endCodesOff + segCountX2 + 2
 			idDeltaOff := startCodesOff + segCountX2
@@ -782,6 +798,7 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 			if idRangeOff+segCountX2 > subLen {
 				continue
 			}
+			validationBudget -= segCount
 			// Validate monotonic endCodes and startCode <= endCode once so mapCodepoint can binary-search safely.
 			valid := true
 			var prevEnd uint16

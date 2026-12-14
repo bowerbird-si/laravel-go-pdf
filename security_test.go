@@ -440,6 +440,11 @@ func TestSecurityGateHardeningRegressions(t *testing.T) {
 		t.Fatalf("expected ErrLimitExceeded for declaration flood inside single rule, got %v", err)
 	}
 	doc = pdf.NewDocument()
+	doc.LoadHTML(`<p style="` + strings.Repeat("color: red; ", 300) + `">inline flood</p>`)
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for inline style > 256 declarations, got %v", err)
+	}
+	doc = pdf.NewDocument()
 	doc.LoadHTML(`<style>@page { @bottom-center { content: ` + strings.Repeat("x", 8000) + ` "ok"; } }</style><p>Fast</p>`)
 	if _, err := doc.Output(); err != nil {
 		t.Fatalf("unrecognized margin content tokens should parse linearly, got %v", err)
@@ -480,7 +485,7 @@ func TestSecurityGateHardeningRegressions(t *testing.T) {
 		t.Fatalf("expected LoadHTMLBytes to reject decoded expansion > MaxHTMLBytes, got %v", err)
 	}
 
-	// 7. Preflight HTML depth and text-node budgets reject deep nesting before tree construction.
+	// 7. Preflight HTML depth rejects deep nesting (including HTML5 self-closing non-void tags) before tree construction.
 	opts = pdf.DefaultEngineOptions()
 	opts.Limits.MaxNestingDepth = 16
 	doc = pdf.NewDocumentWithOptions(opts)
@@ -488,26 +493,53 @@ func TestSecurityGateHardeningRegressions(t *testing.T) {
 	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
 		t.Fatalf("expected ErrLimitExceeded for deep HTML nesting, got %v", err)
 	}
+	doc.LoadHTML(strings.Repeat("<div/>", 40) + "deep")
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for self-closing non-void HTML5 nesting, got %v", err)
+	}
 
-	// 8. Retained asset byte budget bounds repeated JPEGs and deduplicates repeated @font-face fonts.
+	// 8. Retained asset byte budget bounds repeated JPEGs (isolated from decoded pixel budget)
+	// and deduplicates repeated @font-face registrations by SHA-256 hash.
 	var jpgBuf bytes.Buffer
 	img2 := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	if err := jpeg.Encode(&jpgBuf, img2, &jpeg.Options{Quality: 95}); err != nil {
 		t.Fatal(err)
 	}
+	// Make a padded JPEG (COM marker comment) whose compressed bytes exceed retained budget
+	// while 8x8 decoded pixels (8*8*(3+8) = 704 bytes) stay well under MaxDecodedImageBytes.
+	paddedJPEG := make([]byte, 0, len(jpgBuf.Bytes())+4096)
+	paddedJPEG = append(paddedJPEG, jpgBuf.Bytes()[:2]...)
+	paddedJPEG = append(paddedJPEG, 0xFF, 0xFE, 0x0F, 0xFA) // COM segment length 4090
+	paddedJPEG = append(paddedJPEG, bytes.Repeat([]byte{'A'}, 4088)...)
+	paddedJPEG = append(paddedJPEG, jpgBuf.Bytes()[2:]...)
+
 	opts = pdf.DefaultEngineOptions()
-	opts.Limits.MaxOutputBytes = len(jpgBuf.Bytes()) + 200
-	opts.Limits.MaxDecodedImageBytes = len(jpgBuf.Bytes()) + 200
+	opts.Limits.MaxDecodedImageBytes = 6000
+	opts.Limits.MaxOutputBytes = 6000
 	mem = pdf.NewMemoryResourceResolver()
-	mem.Insert("a.jpg", jpgBuf.Bytes())
-	mem.Insert("b.jpg", jpgBuf.Bytes())
+	mem.Insert("a.jpg", paddedJPEG)
+	mem.Insert("b.jpg", paddedJPEG)
 	doc = pdf.NewDocumentWithOptions(opts).SetResolver(mem)
 	doc.LoadHTML(`<img src="a.jpg"><img src="b.jpg">`)
-	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
-		t.Fatalf("expected ErrLimitExceeded when aggregate retained JPEGs exceed budget, got %v", err)
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) || !strings.Contains(err.Error(), "retained asset") {
+		t.Fatalf("expected retained-asset ErrLimitExceeded for padded JPEGs, got %v", err)
 	}
 
-	// 9. Built-in resolvers reject allowlisted remote URLs offline without DNS lookup; IPv6 zones rejected; cancelled ctx respected.
+	// Identical @font-face payloads share one retained buffer via SHA-256 deduplication.
+	ttf := syntheticTestFont()
+	opts = pdf.DefaultEngineOptions()
+	opts.Limits.MaxDecodedImageBytes = len(ttf) + 4096
+	opts.Limits.MaxOutputBytes = len(ttf) + 4096
+	mem = pdf.NewMemoryResourceResolver()
+	mem.Insert("a.ttf", ttf)
+	mem.Insert("b.ttf", ttf)
+	doc = pdf.NewDocumentWithOptions(opts).SetResolver(mem)
+	doc.LoadHTML(`<style>@font-face{font-family:F1;src:url(a.ttf)} @font-face{font-family:F2;src:url(b.ttf)}</style><p style="font-family:F1">Dedup</p>`)
+	if _, err := doc.Output(); err != nil {
+		t.Fatalf("duplicate identical @font-face payloads should deduplicate under budget, got %v", err)
+	}
+
+	// 9. Built-in resolvers reject allowlisted remote URLs offline without DNS lookup; IPv6 zones rejected; cancelled ctx distinguished.
 	opts = pdf.DefaultEngineOptions()
 	opts.EnableRemote = true
 	opts.AllowedRemoteHosts = []string{"nonexistent.example.invalid"}
@@ -522,21 +554,37 @@ func TestSecurityGateHardeningRegressions(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := pdf.ValidateRemoteURLWithAddressesContext(cancelled, "https://nonexistent.example.invalid/a.png", &opts); !errors.Is(err, pdf.ErrResourceDenied) {
-		t.Fatalf("ValidateRemoteURLWithAddressesContext with cancelled ctx must fail closed, got %v", err)
+	if _, _, err := pdf.ValidateRemoteURLWithAddressesContext(cancelled, "https://nonexistent.example.invalid/a.png", &opts); !errors.Is(err, pdf.ErrResourceDenied) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("ValidateRemoteURLWithAddressesContext with cancelled ctx must wrap context.Canceled, got %v", err)
 	}
 
-	// 10. LoadFile preserves remote scheme/host/dir when a custom resolver returns a remote ResolvedPath.
-	remoteRes := &staticRemoteHTMLResolver{resolvedURL: "https://assets.example.invalid/docs/report.html"}
+	// 10. LoadFile preserves escaped remote base and resets inferred origin when replaced with LoadHTML.
+	remoteRes := &staticRemoteHTMLResolver{resolvedURL: "https://assets.example.invalid/team%2Fdocs/report.html"}
 	doc = pdf.NewDocument().SetResolver(remoteRes)
-	if err := doc.LoadFile("https://assets.example.invalid/docs/report.html"); err != nil {
+	if err := doc.LoadFile("https://assets.example.invalid/team%2Fdocs/report.html"); err != nil {
 		t.Fatalf("LoadFile with custom remote resolver failed: %v", err)
 	}
 	if _, err := doc.Output(); err != nil {
 		t.Fatalf("Output after remote LoadFile failed: %v", err)
 	}
-	if remoteRes.seenBase.Protocol != "https://" || remoteRes.seenBase.Host != "assets.example.invalid" || remoteRes.seenBase.Path != "/docs/" {
-		t.Fatalf("LoadFile lost remote base context: got %+v", remoteRes.seenBase)
+	if remoteRes.seenBase.Protocol != "https://" || remoteRes.seenBase.Host != "assets.example.invalid" || remoteRes.seenBase.Path != "/team%2Fdocs/" {
+		t.Fatalf("LoadFile lost escaped remote base context: got %+v", remoteRes.seenBase)
+	}
+	doc.LoadHTML("<p>Local replacement</p>")
+	if doc.Protocol() != "" || doc.BaseHost() != "" || doc.BasePath() != "" {
+		t.Fatalf("LoadHTML must clear inferred remote origin: got proto=%q host=%q path=%q", doc.Protocol(), doc.BaseHost(), doc.BasePath())
+	}
+
+	// 10b. Line wrapping preserves whitespace after a wrapped word (no word joining).
+	doc = pdf.NewDocument()
+	doc.LoadHTML(`<style>@page { size: 120pt 200pt; margin: 10pt; }</style><p>Alpha Superlongword Beta Gamma</p>`)
+	outWrap, err := doc.Output()
+	if err != nil {
+		t.Fatalf("wrapped line render failed: %v", err)
+	}
+	wrapFacts := parsePDFFacts(outWrap)
+	if len(wrapFacts.pageTexts) == 0 || !strings.Contains(wrapFacts.pageTexts[0], "Superlongword Beta") {
+		t.Fatalf("expected space preserved after wrapped word, got %v", wrapFacts.pageTexts)
 	}
 
 	// 11. AddInfoMap is atomic when an invalid key appears alongside a valid key.

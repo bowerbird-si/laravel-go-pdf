@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -251,8 +252,12 @@ func decodeHTMLBytes(data []byte, encodingLabel string, maxBytes int) (string, e
 	if err != nil {
 		return "", newError(ErrUnsupportedEncoding, fmt.Sprintf("unsupported encoding %q", label))
 	}
+	readLimit := int64(maxBytes)
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
 	tr := transform.NewReader(bytes.NewReader(data), enc.NewDecoder())
-	decoded, err := io.ReadAll(io.LimitReader(tr, int64(maxBytes)+1))
+	decoded, err := io.ReadAll(io.LimitReader(tr, readLimit))
 	if err != nil {
 		return "", wrapError(ErrUnsupportedEncoding, fmt.Sprintf("failed to decode input as %q", label), err)
 	}
@@ -456,7 +461,17 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 				}
 				payload += add
 			}
-			if tt == html.StartTagToken && !isHTMLVoidTag(tag) {
+			// In HTML5, non-void HTML elements ignore self-closing syntax ("<div/>" opens "<div>"),
+			// whereas foreign elements inside <svg> or <math> honor self-closing syntax.
+			inForeign := false
+			for _, open := range openTags {
+				if open == "svg" || open == "math" {
+					inForeign = true
+					break
+				}
+			}
+			shouldPush := !isHTMLVoidTag(tag) && (tt == html.StartTagToken || !inForeign)
+			if shouldPush {
 				openTags = applyHTMLImplicitClose(openTags, tag)
 				openTags = append(openTags, tag)
 				if len(openTags) > preflightMaxDepth {

@@ -27,25 +27,29 @@ type RenderResult struct {
 // PHP equivalent: the core rendering lifecycle of Barryvdh\DomPDF\PDF without
 // Laravel views, storage disks, or HTTP responses.
 type Document struct {
-	hasSource         bool
-	sourceHTML        string
-	options           EngineOptions
-	appDefaultOptions EngineOptions
-	base              BaseContext
-	explicitBasePath  string
-	hasExplicitBase   bool
-	fontDirCache      fontDirectoryCache
-	hasExplicitPaper  bool
-	explicitPaper     PaperSize
-	explicitOrient    Orientation
-	info              DocumentInfo
-	resolver          ResourceResolver
-	laidOut           *laidOutDocument
-	effectiveInfo     *DocumentInfo
-	lastDiagnostics   []Diagnostic
-	hasCachedOutput   bool
-	cachedOpts        OutputOptions
-	cachedOutput      []byte
+	hasSource           bool
+	sourceHTML          string
+	options             EngineOptions
+	appDefaultOptions   EngineOptions
+	base                BaseContext
+	explicitProtocol    string
+	hasExplicitProtocol bool
+	explicitHost        string
+	hasExplicitHost     bool
+	explicitBasePath    string
+	hasExplicitBase     bool
+	fontDirCache        fontDirectoryCache
+	hasExplicitPaper    bool
+	explicitPaper       PaperSize
+	explicitOrient      Orientation
+	info                DocumentInfo
+	resolver            ResourceResolver
+	laidOut             *laidOutDocument
+	effectiveInfo       *DocumentInfo
+	lastDiagnostics     []Diagnostic
+	hasCachedOutput     bool
+	cachedOpts          OutputOptions
+	cachedOutput        []byte
 }
 
 // NewDocument creates an empty [Document] with core engine defaults
@@ -75,15 +79,29 @@ func (d *Document) SetResolver(resolver ResourceResolver) *Document {
 	return d
 }
 
-// LoadHTML loads UTF-8 HTML text, replacing any previous source.
-//
-// PHP equivalent: Pdf::loadHTML.
-func (d *Document) LoadHTML(html string) *Document {
+func (d *Document) resetInferredBase() {
+	if d.hasExplicitProtocol {
+		d.base.Protocol = d.explicitProtocol
+	} else {
+		d.base.Protocol = ""
+	}
+	if d.hasExplicitHost {
+		d.base.Host = d.explicitHost
+	} else {
+		d.base.Host = ""
+	}
 	if d.hasExplicitBase {
 		d.base.Path = d.explicitBasePath
 	} else {
 		d.base.Path = ""
 	}
+}
+
+// LoadHTML loads UTF-8 HTML text, replacing any previous source.
+//
+// PHP equivalent: Pdf::loadHTML.
+func (d *Document) LoadHTML(html string) *Document {
+	d.resetInferredBase()
 	d.sourceHTML = html
 	d.hasSource = true
 	d.invalidate()
@@ -112,11 +130,15 @@ func (d *Document) LoadHTMLBytes(data []byte, encoding string) error {
 //
 // PHP equivalent: Pdf::loadFile.
 func (d *Document) LoadFile(reference string) error {
-	explicitBase := d.base
+	explicitBase := BaseContext{HTTPContext: d.base.HTTPContext}
+	if d.hasExplicitProtocol {
+		explicitBase.Protocol = d.explicitProtocol
+	}
+	if d.hasExplicitHost {
+		explicitBase.Host = d.explicitHost
+	}
 	if d.hasExplicitBase {
 		explicitBase.Path = d.explicitBasePath
-	} else {
-		explicitBase.Path = ""
 	}
 	res, err := d.resolver.Resolve(reference, explicitBase, &d.options)
 	if err != nil {
@@ -129,14 +151,20 @@ func (d *Document) LoadFile(reference string) error {
 		return newError(ErrUnsupportedEncoding, "HTML file is not valid UTF-8")
 	}
 	d.LoadHTML(string(res.Bytes))
-	if !d.hasExplicitBase && res.ResolvedPath != "" {
+	if res.ResolvedPath != "" {
 		if u, err := url.Parse(res.ResolvedPath); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Host != "" {
 			if dirURL, err := u.Parse("."); err == nil {
-				d.base.Protocol = strings.ToLower(u.Scheme) + "://"
-				d.base.Host = u.Host
-				d.base.Path = dirURL.Path
+				if !d.hasExplicitProtocol {
+					d.base.Protocol = strings.ToLower(u.Scheme) + "://"
+				}
+				if !d.hasExplicitHost {
+					d.base.Host = u.Host
+				}
+				if !d.hasExplicitBase {
+					d.base.Path = dirURL.EscapedPath()
+				}
 			}
-		} else {
+		} else if !d.hasExplicitBase {
 			dir := filepath.Dir(res.ResolvedPath)
 			if dir != "." {
 				d.base.Path = dir
@@ -206,6 +234,8 @@ func (d *Document) EffectivePaperRect() PaperRect {
 //
 // PHP equivalent: Pdf::setBaseHost.
 func (d *Document) SetBaseHost(host string) *Document {
+	d.explicitHost = host
+	d.hasExplicitHost = true
 	d.base.Host = host
 	d.invalidate()
 	return d
@@ -236,6 +266,8 @@ func (d *Document) BasePath() string {
 //
 // PHP equivalent: Pdf::setProtocol.
 func (d *Document) SetProtocol(protocol string) *Document {
+	d.explicitProtocol = protocol
+	d.hasExplicitProtocol = true
 	d.base.Protocol = protocol
 	d.invalidate()
 	return d
