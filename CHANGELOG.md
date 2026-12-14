@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-15
+
 ### Added
 
 - Independent pure-Go HTML5, CSS 2.1, CSS Paged Media, PNG/JPEG, SVG 1.1, and TrueType to ISO 32000-1 PDF 1.7 engine (`github.com/bowerbird-si/laravel-go-pdf`) with zero cgo and only `golang.org/x/net` and `golang.org/x/text` (BSD-3-Clause) beyond the Go standard library.
