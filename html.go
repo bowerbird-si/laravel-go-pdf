@@ -1,11 +1,14 @@
 package pdf
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 
 	"golang.org/x/net/html"
 	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/transform"
 )
 
 type domNodeKind int
@@ -233,7 +236,13 @@ func (d *domTree) bodyOrRoot() int {
 	return d.root()
 }
 
-func decodeHTMLBytes(data []byte, encodingLabel string) (string, error) {
+func decodeHTMLBytes(data []byte, encodingLabel string, maxBytes int) (string, error) {
+	if maxBytes <= 0 {
+		return "", newError(ErrLimitExceeded, "HTML input size limit must be positive")
+	}
+	if len(data) > maxBytes {
+		return "", newError(ErrLimitExceeded, fmt.Sprintf("HTML input size (%d bytes) exceeds limit of %d bytes", len(data), maxBytes))
+	}
 	label := strings.TrimSpace(encodingLabel)
 	if label == "" {
 		label = "utf-8"
@@ -242,9 +251,13 @@ func decodeHTMLBytes(data []byte, encodingLabel string) (string, error) {
 	if err != nil {
 		return "", newError(ErrUnsupportedEncoding, fmt.Sprintf("unsupported encoding %q", label))
 	}
-	decoded, err := enc.NewDecoder().Bytes(data)
+	tr := transform.NewReader(bytes.NewReader(data), enc.NewDecoder())
+	decoded, err := io.ReadAll(io.LimitReader(tr, int64(maxBytes)+1))
 	if err != nil {
 		return "", wrapError(ErrUnsupportedEncoding, fmt.Sprintf("failed to decode input as %q", label), err)
+	}
+	if len(decoded) > maxBytes {
+		return "", newError(ErrLimitExceeded, fmt.Sprintf("decoded HTML size exceeds limit of %d bytes", maxBytes))
 	}
 	return string(decoded), nil
 }
@@ -398,28 +411,37 @@ func parseHTML(src string, limits ResourceLimits, convertEntities bool) (*domTre
 }
 
 // preflightHTMLTokens scans raw HTML tokens to reject extreme node counts,
-// attribute floods, and runaway payloads before building the DOM tree.
+// nesting depth, attribute floods, and runaway payloads BEFORE building the DOM tree.
 func preflightHTMLTokens(src string, limits ResourceLimits) error {
 	z := html.NewTokenizer(strings.NewReader(src))
 	tokens := 0
 	payload := 0
-	// Allow slight slack for parser-generated implicit elements (html/head/body/tbody)
-	// while still bounding raw token amplification cleanly.
+	lastWasText := false
 	maxTokens := limits.MaxHTMLNodes
-	if maxTokens < 10 {
-		maxTokens = limits.MaxHTMLNodes
+	maxDepth := limits.MaxNestingDepth
+	if maxDepth > 256 {
+		maxDepth = 256
 	}
+	// Track open elements with HTML5 void-element and common implicit-closure rules
+	// so valid documents with unclosed <p>/<li>/<td> pass while adversarial nesting
+	// fails before html.Parse builds its tree.
+	openTags := make([]string, 0, 32)
+	// Allow slight slack (+4) for explicit <html>/<head>/<body> differences; final arena enforces exact depth.
+	preflightMaxDepth := maxDepth + 4
+
 	for {
 		tt := z.Next()
 		switch tt {
 		case html.ErrorToken:
 			return nil
 		case html.StartTagToken, html.SelfClosingTagToken:
+			lastWasText = false
 			tokens++
 			if tokens > maxTokens {
 				return newError(ErrLimitExceeded, "HTML node count exceeded limit")
 			}
-			_, hasAttr := z.TagName()
+			rawTag, hasAttr := z.TagName()
+			tag := strings.ToLower(string(rawTag))
 			attrCount := 0
 			for hasAttr {
 				var k, v []byte
@@ -434,17 +456,102 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 				}
 				payload += add
 			}
+			if tt == html.StartTagToken && !isHTMLVoidTag(tag) {
+				openTags = applyHTMLImplicitClose(openTags, tag)
+				openTags = append(openTags, tag)
+				if len(openTags) > preflightMaxDepth {
+					return newError(ErrLimitExceeded, "HTML element nesting depth exceeded limit")
+				}
+			}
+		case html.EndTagToken:
+			lastWasText = false
+			rawTag, _ := z.TagName()
+			tag := strings.ToLower(string(rawTag))
+			for idx := len(openTags) - 1; idx >= 0; idx-- {
+				if openTags[idx] == tag {
+					openTags = openTags[:idx]
+					break
+				}
+			}
 		case html.TextToken:
 			t := z.Text()
 			if len(t) > limits.MaxHTMLPayloadBytes-payload {
 				return newError(ErrLimitExceeded, "HTML text and attribute payload exceeded limit")
 			}
 			payload += len(t)
+			if len(t) > 0 && !lastWasText {
+				tokens++
+				if tokens > maxTokens {
+					return newError(ErrLimitExceeded, "HTML node count exceeded limit")
+				}
+				lastWasText = true
+			}
 		case html.CommentToken:
+			lastWasText = false
 			tokens++
 			if tokens > maxTokens {
 				return newError(ErrLimitExceeded, "HTML node count exceeded limit")
 			}
 		}
 	}
+}
+
+func isHTMLVoidTag(tag string) bool {
+	switch tag {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input",
+		"link", "meta", "param", "source", "track", "wbr":
+		return true
+	}
+	return false
+}
+
+func applyHTMLImplicitClose(stack []string, nextTag string) []string {
+	if len(stack) == 0 {
+		return stack
+	}
+	top := stack[len(stack)-1]
+	switch nextTag {
+	case "p", "div", "section", "article", "aside", "nav", "header", "footer", "main",
+		"h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "blockquote", "pre", "hr", "dl", "form":
+		if top == "p" {
+			return stack[:len(stack)-1]
+		}
+	case "li":
+		if top == "li" {
+			return stack[:len(stack)-1]
+		}
+	case "dt", "dd":
+		if top == "dt" || top == "dd" {
+			return stack[:len(stack)-1]
+		}
+	case "option":
+		if top == "option" {
+			return stack[:len(stack)-1]
+		}
+	case "td", "th":
+		if top == "td" || top == "th" {
+			return stack[:len(stack)-1]
+		}
+	case "tr":
+		for len(stack) > 0 {
+			t := stack[len(stack)-1]
+			if t == "td" || t == "th" || t == "tr" {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			break
+		}
+		return stack
+	case "thead", "tbody", "tfoot":
+		for len(stack) > 0 {
+			t := stack[len(stack)-1]
+			if t == "td" || t == "th" || t == "tr" || t == "thead" || t == "tbody" || t == "tfoot" {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			break
+		}
+		return stack
+	}
+	return stack
 }

@@ -60,6 +60,7 @@ func FuzzCSSAndSVG(f *testing.F) {
 	f.Add("@page { size: a4; margin: 20pt; @bottom-center { content: 'P ' counter(page) '/' counter(pages); } } p { color: #123; }", `<svg width="20" height="20" viewBox="0 0 20 20"><path d="M1 1 L19 19 Z" fill="red"/></svg>`)
 	f.Add("div { background: #fff url(a.svg) repeat 10% 20% / 12pt 8pt; }", `<svg><circle cx="5" cy="5" r="4"/></svg>`)
 	f.Add("@media screen { .a > .b { border: 1pt solid rgb(10,20,30); } }", `<!DOCTYPE svg><svg/>`)
+	f.Add("div{background:#000 url(a.svg) repeat 00% 00%/00pc 0pC", `<svg/><A>`)
 
 	f.Fuzz(func(t *testing.T, cssText, svgText string) {
 		opts := pdf.DefaultEngineOptions()

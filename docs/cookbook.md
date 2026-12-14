@@ -110,7 +110,7 @@ func renderOpsReport() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// res.PageCount == 2 and res.MediaBoxes[0].AsArray() == [4]float64{0, 0, 595, 420}
+	// res.PageCount == 2 and res.MediaBoxes[0].Array() == [4]float64{0, 0, 595, 420}
 	return res.Bytes, nil
 }
 ```
@@ -162,7 +162,7 @@ func renderWithAssets(assetsDir string, fontBytes []byte) ([]byte, error) {
 ```
 
 **How it works and pitfalls:**
-- Without `cfg.Chroot`, `LoadFile` and `<link rel="stylesheet">` both fail with `pdf.ErrResourceDenied`.
+- Without `cfg.Chroot`, `LoadFile` fails immediately with `pdf.ErrResourceDenied`, and optional external `<link rel="stylesheet">` assets are denied and recorded as `pdf.DiagnosticResource` diagnostics (which escalate to `pdf.ErrWarnings` when `SetWarnings(true)` is enabled).
 - `LoadFile` automatically uses the loaded file's parent directory as the base path for relative references unless an explicit `SetBasePath` or `PDF_PUBLIC_PATH` is set.
 - `FontRegistration` embeds the font as PDF Type0 / CIDFontType2 with `/ToUnicode` so non-WinAnsi characters stay selectable and extractable.
 

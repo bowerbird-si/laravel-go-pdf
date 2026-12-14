@@ -559,12 +559,16 @@ type styleRule struct {
 }
 
 type stylesheet struct {
-	rules       []styleRule
-	pageRules   []pageRule
-	fontFaces   []fontFaceRule
-	ruleCount   int
-	sourceBytes int
+	rules         []styleRule
+	pageRules     []pageRule
+	fontFaces     []fontFaceRule
+	ruleCount     int
+	selectorCount int
+	declCount     int
+	sourceBytes   int
 }
+
+const maxCSSSelectorParts = 64
 
 func (s *stylesheet) parseInto(css string, options *EngineOptions, base BaseContext, loadImport func(*stylesheet, string) error) error {
 	if len(css) > options.Limits.MaxCSSBytes-s.sourceBytes {
@@ -582,6 +586,28 @@ func (s *stylesheet) chargeRule(maxRules int) error {
 	}
 	s.ruleCount++
 	return nil
+}
+
+func (s *stylesheet) maxSelectors(maxRules int) int {
+	if maxRules <= 0 {
+		return 0
+	}
+	lim := maxRules * 4
+	if lim < 64 {
+		lim = 64
+	}
+	return lim
+}
+
+func (s *stylesheet) maxDeclarations(maxRules int) int {
+	if maxRules <= 0 {
+		return 0
+	}
+	lim := maxRules * 16
+	if lim < 256 {
+		lim = 256
+	}
+	return lim
 }
 
 func (s *stylesheet) parseBlock(input string, options *EngineOptions, base *BaseContext, depth int, loadImport func(*stylesheet, string) error) error {
@@ -640,13 +666,21 @@ func (s *stylesheet) parseBlock(input string, options *EngineOptions, base *Base
 					}
 				case strings.HasPrefix(lower, "@page"):
 					pseudo := parsePagePseudo(strings.TrimSpace(prelude[5:]))
-					pr, err := parsePageRule(pseudo, body, dpi, func() error { return s.chargeRule(maxRules) })
+					declLeft := s.maxDeclarations(maxRules) - s.declCount
+					pr, err := parsePageRule(pseudo, body, dpi, func() error { return s.chargeRule(maxRules) }, &declLeft)
 					if err != nil {
 						return err
 					}
+					s.declCount = s.maxDeclarations(maxRules) - declLeft
 					s.pageRules = append(s.pageRules, pr)
 				case strings.HasPrefix(lower, "@font-face"):
-					if ff, ok := parseFontFace(body, *base); ok {
+					declLeft := s.maxDeclarations(maxRules) - s.declCount
+					ff, ok, err := parseFontFace(body, *base, &declLeft)
+					if err != nil {
+						return err
+					}
+					s.declCount = s.maxDeclarations(maxRules) - declLeft
+					if ok {
 						s.fontFaces = append(s.fontFaces, ff)
 					}
 				}
@@ -668,8 +702,19 @@ func (s *stylesheet) parseBlock(input string, options *EngineOptions, base *Base
 			if err != nil {
 				return err
 			}
-			sels := parseSelectorList(selectorText)
-			decls := parseDeclarations(body, nil)
+			selLeft := s.maxSelectors(maxRules) - s.selectorCount
+			sels, err := parseSelectorListBounded(selectorText, &selLeft)
+			if err != nil {
+				return err
+			}
+			s.selectorCount = s.maxSelectors(maxRules) - selLeft
+
+			declLeft := s.maxDeclarations(maxRules) - s.declCount
+			decls, err := parseDeclarationsBounded(body, &declLeft, nil)
+			if err != nil {
+				return err
+			}
+			s.declCount = s.maxDeclarations(maxRules) - declLeft
 			if len(sels) > 0 && len(decls) > 0 {
 				s.rules = append(s.rules, styleRule{
 					selectors:    sels,
@@ -770,6 +815,9 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 			}
 		}
 		if hasSpec {
+			if err := work.charge(len(rule.declarations) + 1); err != nil {
+				return computedStyle{}, err
+			}
 			for _, decl := range rule.declarations {
 				matched = append(matched, matchedDecl{
 					important: decl.important,
@@ -785,7 +833,8 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 
 	if rawStyle, ok := dom.attr(nodeID, "style"); ok {
 		cleaned := stripCSSComments(rawStyle)
-		decls := parseDeclarations(cleaned, func(declIdx, tokIdx int, raw string) (bgDeclImage, bool) {
+		inlineBudget := work.remaining
+		decls, err := parseDeclarationsBounded(cleaned, &inlineBudget, func(declIdx, tokIdx int, raw string) (bgDeclImage, bool) {
 			key := inlineURLKey{nodeID: nodeID, decl: declIdx, tok: tokIdx}
 			if cached, found := work.inlineURLs[key]; found {
 				if cached == "" {
@@ -804,6 +853,13 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 			}
 			return img, true
 		})
+		if err != nil {
+			return computedStyle{}, err
+		}
+		work.remaining = inlineBudget
+		if err := work.charge(len(decls)); err != nil {
+			return computedStyle{}, err
+		}
 		for idx, decl := range decls {
 			matched = append(matched, matchedDecl{
 				important: decl.important,
@@ -813,6 +869,12 @@ func (s *stylesheet) computeStyle(dom *domTree, nodeID int, parent computedStyle
 				decl:      decl,
 				base:      nil,
 			})
+		}
+	}
+
+	if len(matched) > 1 {
+		if err := work.charge(len(matched)); err != nil {
+			return computedStyle{}, err
 		}
 	}
 
@@ -1402,22 +1464,32 @@ func applyBackgroundShorthand(tokens []bgToken, style *computedStyle, em, rootEm
 	style.background = nextBG
 }
 
-func parseDeclarations(body string, urlHook func(declIdx, tokIdx int, raw string) (bgDeclImage, bool)) []cssDeclaration {
+func parseDeclarationsBounded(body string, remaining *int, urlHook func(declIdx, tokIdx int, raw string) (bgDeclImage, bool)) ([]cssDeclaration, error) {
 	var decls []cssDeclaration
-	parts := splitTopLevel(body, ';')
-	for declIdx, raw := range parts {
+	declIdx := 0
+	start := 0
+	parenDepth := 0
+	handlePart := func(raw string) error {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
-			continue
+			return nil
+		}
+		if remaining != nil {
+			if *remaining <= 0 {
+				return newError(ErrLimitExceeded, "CSS declaration count exceeded limit")
+			}
+			*remaining--
 		}
 		colon := findTopLevelChar(trimmed, ':')
 		if colon < 0 {
-			continue
+			declIdx++
+			return nil
 		}
 		prop := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
 		val := strings.TrimSpace(trimmed[colon+1:])
 		if prop == "" || val == "" {
-			continue
+			declIdx++
+			return nil
 		}
 		important := false
 		if idx := findImportantSuffix(val); idx >= 0 {
@@ -1446,8 +1518,32 @@ func parseDeclarations(body string, urlHook func(declIdx, tokIdx int, raw string
 			}
 		}
 		decls = append(decls, decl)
+		declIdx++
+		return nil
 	}
-	return decls
+
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '"' || c == '\'' {
+			skipCSSQuoted(body, &i)
+			i--
+			continue
+		}
+		if c == '(' {
+			parenDepth++
+		} else if c == ')' && parenDepth > 0 {
+			parenDepth--
+		} else if c == ';' && parenDepth == 0 {
+			if err := handlePart(body[start:i]); err != nil {
+				return nil, err
+			}
+			start = i + 1
+		}
+	}
+	if err := handlePart(body[start:]); err != nil {
+		return nil, err
+	}
+	return decls, nil
 }
 
 func parseBackgroundImageValue(val string) (bgDeclImage, bool) {
@@ -1991,7 +2087,7 @@ func parsePagePseudo(sel string) pagePseudo {
 	}
 }
 
-func parsePageRule(pseudo pagePseudo, body string, dpi float64, chargeRule func() error) (pageRule, error) {
+func parsePageRule(pseudo pagePseudo, body string, dpi float64, chargeRule func() error, declLeft *int) (pageRule, error) {
 	rule := pageRule{pseudo: pseudo}
 	i := 0
 	var declBuf strings.Builder
@@ -2015,7 +2111,10 @@ func parsePageRule(pseudo pagePseudo, body string, dpi float64, chargeRule func(
 					return pageRule{}, err
 				}
 				if pos, ok := parseMarginBoxPosition(atName); ok {
-					mb := parseMarginBoxRule(pos, subBody, dpi)
+					mb, err := parseMarginBoxRule(pos, subBody, dpi, declLeft)
+					if err != nil {
+						return pageRule{}, err
+					}
 					rule.marginBoxes = append(rule.marginBoxes, mb)
 				}
 			} else if i < len(body) && body[i] == ';' {
@@ -2038,7 +2137,11 @@ func parsePageRule(pseudo pagePseudo, body string, dpi float64, chargeRule func(
 		}
 	}
 
-	for _, d := range parseDeclarations(declBuf.String(), nil) {
+	pageDecls, err := parseDeclarationsBounded(declBuf.String(), declLeft, nil)
+	if err != nil {
+		return pageRule{}, err
+	}
+	for _, d := range pageDecls {
 		switch d.property {
 		case "size":
 			if rect, ok := parsePageSizeDecl(d.value, dpi); ok {
@@ -2134,13 +2237,17 @@ func parseMarginBoxPosition(name string) (marginBoxPosition, bool) {
 	}
 }
 
-func parseMarginBoxRule(pos marginBoxPosition, body string, dpi float64) marginBoxRule {
+func parseMarginBoxRule(pos marginBoxPosition, body string, dpi float64, declLeft *int) (marginBoxRule, error) {
 	mb := marginBoxRule{
 		position: pos,
 		fontSize: 9.0,
 		color:    colorBlack,
 	}
-	for _, d := range parseDeclarations(body, nil) {
+	decls, err := parseDeclarationsBounded(body, declLeft, nil)
+	if err != nil {
+		return marginBoxRule{}, err
+	}
+	for _, d := range decls {
 		switch d.property {
 		case "content":
 			mb.content = parseMarginContent(d.value)
@@ -2158,7 +2265,7 @@ func parseMarginBoxRule(pos marginBoxPosition, body string, dpi float64) marginB
 			}
 		}
 	}
-	return mb
+	return mb, nil
 }
 
 func parseMarginContent(val string) []marginContentToken {
@@ -2180,7 +2287,7 @@ func parseMarginContent(val string) []marginContentToken {
 			}
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(val[i:]), "counter(") {
+		if len(val)-i >= 8 && strings.EqualFold(val[i:i+8], "counter(") {
 			end := findMatchingParen(val, i+7)
 			if end < 0 {
 				break
@@ -2199,10 +2306,14 @@ func parseMarginContent(val string) []marginContentToken {
 	return tokens
 }
 
-func parseFontFace(body string, base BaseContext) (fontFaceRule, bool) {
+func parseFontFace(body string, base BaseContext, declLeft *int) (fontFaceRule, bool, error) {
 	var ff fontFaceRule
 	ff.base = base
-	for _, d := range parseDeclarations(body, nil) {
+	decls, err := parseDeclarationsBounded(body, declLeft, nil)
+	if err != nil {
+		return fontFaceRule{}, false, err
+	}
+	for _, d := range decls {
 		switch d.property {
 		case "font-family":
 			if fams := parseFontFamilies(d.value); len(fams) > 0 {
@@ -2239,24 +2350,62 @@ func parseFontFace(body string, base BaseContext) (fontFaceRule, bool) {
 		}
 	}
 	if ff.family == "" || ff.srcURL == "" {
-		return fontFaceRule{}, false
+		return fontFaceRule{}, false, nil
 	}
-	return ff, true
+	return ff, true, nil
 }
 
-func parseSelectorList(input string) []complexSelector {
+func parseSelectorListBounded(input string, remaining *int) ([]complexSelector, error) {
 	var out []complexSelector
-	for _, raw := range splitTopLevel(input, ',') {
-		if sel, ok := parseComplexSelector(strings.TrimSpace(raw)); ok {
+	start := 0
+	parenDepth := 0
+	handleRaw := func(raw string) error {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return nil
+		}
+		if remaining != nil {
+			if *remaining <= 0 {
+				return newError(ErrLimitExceeded, "CSS selector count exceeded limit")
+			}
+			*remaining--
+		}
+		sel, ok, err := parseComplexSelectorBounded(trimmed)
+		if err != nil {
+			return err
+		}
+		if ok {
 			out = append(out, sel)
 		}
+		return nil
 	}
-	return out
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		if c == '"' || c == '\'' {
+			skipCSSQuoted(input, &i)
+			i--
+			continue
+		}
+		if c == '(' {
+			parenDepth++
+		} else if c == ')' && parenDepth > 0 {
+			parenDepth--
+		} else if c == ',' && parenDepth == 0 {
+			if err := handleRaw(input[start:i]); err != nil {
+				return nil, err
+			}
+			start = i + 1
+		}
+	}
+	if err := handleRaw(input[start:]); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-func parseComplexSelector(input string) (complexSelector, bool) {
+func parseComplexSelectorBounded(input string) (complexSelector, bool, error) {
 	if input == "" {
-		return complexSelector{}, false
+		return complexSelector{}, false, nil
 	}
 	var parts []simpleSelector
 	var combs []combinator
@@ -2290,31 +2439,39 @@ func parseComplexSelector(input string) (complexSelector, bool) {
 		}
 		seg := input[start:i]
 		if seg == "" {
-			return complexSelector{}, false
+			return complexSelector{}, false, nil
 		}
-		simp, ok := parseSimpleSelector(seg)
+		if len(parts) >= maxCSSSelectorParts {
+			return complexSelector{}, false, newError(ErrLimitExceeded, "CSS selector complexity exceeded limit")
+		}
+		simp, ok, err := parseSimpleSelectorBounded(seg)
+		if err != nil {
+			return complexSelector{}, false, err
+		}
 		if !ok {
-			return complexSelector{}, false
+			return complexSelector{}, false, nil
 		}
 		parts = append(parts, simp)
 		skipCSSWS(input, &i)
-		if i < len(input) && input[i] == '>' {
-			// Handled on next iteration.
-		}
 	}
 	if len(parts) == 0 {
-		return complexSelector{}, false
+		return complexSelector{}, false, nil
 	}
 	// Reverse to right-to-left order.
 	slices.Reverse(parts)
 	slices.Reverse(combs)
-	return complexSelector{parts: parts, combinators: combs}, true
+	return complexSelector{parts: parts, combinators: combs}, true, nil
 }
 
-func parseSimpleSelector(seg string) (simpleSelector, bool) {
+func parseSimpleSelectorBounded(seg string) (simpleSelector, bool, error) {
 	var s simpleSelector
+	subParts := 0
 	i := 0
 	for i < len(seg) {
+		subParts++
+		if subParts > maxCSSSelectorParts {
+			return simpleSelector{}, false, newError(ErrLimitExceeded, "CSS simple selector complexity exceeded limit")
+		}
 		switch seg[i] {
 		case '#':
 			i++
@@ -2323,7 +2480,7 @@ func parseSimpleSelector(seg string) (simpleSelector, bool) {
 				i++
 			}
 			if i == start {
-				return simpleSelector{}, false
+				return simpleSelector{}, false, nil
 			}
 			s.id = seg[start:i]
 		case '.':
@@ -2333,14 +2490,14 @@ func parseSimpleSelector(seg string) (simpleSelector, bool) {
 				i++
 			}
 			if i == start {
-				return simpleSelector{}, false
+				return simpleSelector{}, false, nil
 			}
 			s.classes = append(s.classes, seg[start:i])
 		case '[':
 			i++
 			end := strings.IndexByte(seg[i:], ']')
 			if end < 0 {
-				return simpleSelector{}, false
+				return simpleSelector{}, false, nil
 			}
 			inner := strings.TrimSpace(seg[i : i+end])
 			if eq := strings.IndexAny(inner, "=~|^$*"); eq >= 0 {
@@ -2352,19 +2509,19 @@ func parseSimpleSelector(seg string) (simpleSelector, bool) {
 			i += end + 1
 		case ':':
 			// Pseudo-classes/elements are not matched against static elements (except ignoring gracefully).
-			return simpleSelector{}, false
+			return simpleSelector{}, false, nil
 		default:
 			start := i
 			for i < len(seg) && !isSelectorDelim(seg[i]) {
 				i++
 			}
 			if i == start {
-				return simpleSelector{}, false
+				return simpleSelector{}, false, nil
 			}
 			s.tag = strings.ToLower(seg[start:i])
 		}
 	}
-	return s, true
+	return s, true, nil
 }
 
 func isSelectorDelim(b byte) bool {

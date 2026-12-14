@@ -50,7 +50,7 @@ Package-level helpers (`laravelpdf.LoadHTML`, `laravelpdf.LoadHTMLFrom`, `larave
 
 ## Rendering Laravel views
 
-`LoadView` and `LoadViewWithMerge` delegate to `go.laravel.com/view.Render`, so they work with standard Go HTML templates, `goblade`, or any view engine configured on `laravel.Options.Views`:
+`LoadView` and `LoadViewWithMerge` delegate to `go.laravel.com/view.Render`, rendering templates from the view filesystem configured on `laravel.Options.Views`:
 
 ```go
 route.Get("/invoices/{id}", func(r *web.Request) *web.Response {

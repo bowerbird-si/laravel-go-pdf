@@ -46,8 +46,9 @@ tests = [
 [[ability]]
 id = "load-file"
 upstream = "Pdf::loadFile — HTML path or permitted URL"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Confined plain local paths inside Chroot succeed without requiring a file:// prefix (unlike the pinned PHP wrapper when no protocol is set); local paths outside Chroot remain denied."
 tests = [
     "testdata/conformance/adapter.json#load-from-file",
     "testdata/conformance/adapter.json#load-file-default-protocol",
@@ -78,8 +79,9 @@ tests = [
 [[ability]]
 id = "paper"
 upstream = "setPaper, getPaperSize and getPaperOrientation — named paper, custom rectangle and orientation"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Matches 65 of 66 paper fixtures; statement resolves to 396 x 612 pt (half-letter) instead of falling back to Letter, and non-zero-origin landscape rectangles rotate around their retained lower-left origin (x1, y1)."
 tests = [
     "testdata/conformance/paper.json#paper-a4",
     "testdata/conformance/paper.json#paper-a4-landscape",
@@ -201,8 +203,9 @@ tests = [
 [[ability]]
 id = "filename-safety"
 upstream = "download and stream — safe ASCII fallback and UTF-8 disposition"
-status = "covered"
+status = "diverged"
 core = true
+reason = "Matches RFC 6266 / RFC 8187 quoting, transliteration, and path-separator rejection, but rejects control characters (CR, LF, NUL) with ErrInvalidFilename rather than percent-encoding them."
 tests = [
     "testdata/conformance/response.json#download-percent",
     "testdata/conformance/response.json#download-quoted",

@@ -23,7 +23,7 @@ text = "Empty `Chroot` denies local reads, `os.OpenRoot` stops symlink escapes, 
 
 [[feature]]
 title = "CSS background images"
-text = "Paint `background-image: url(...)` and `background` shorthand layers (PNG, JPEG, SVG, `data:` URIs) with repeat, position, and size controls sharing the `<img>` resolver, cache, and tile quotas."
+text = "Paint a single `background-image: url(...)` or `background` shorthand layer (PNG, JPEG, SVG, `data:` URI) with repeat, position, and size controls sharing the `<img>` resolver, cache, and tile quotas."
 
 [[feature]]
 title = "Framework-free root package"

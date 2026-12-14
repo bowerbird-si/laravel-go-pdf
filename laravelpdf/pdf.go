@@ -21,6 +21,9 @@ type ViewRenderer interface {
 }
 
 // Factory mints fresh, independent [*Pdf] documents sharing one immutable [Config].
+// Factory is safe for concurrent use by multiple goroutines (any custom
+// [Config.Resolver] must likewise be safe for concurrent calls); each minted [*Pdf]
+// is request-local and must not be shared across goroutines without synchronization.
 //
 // PHP equivalent: resolving the dompdf.wrapper binding or calling methods on the Pdf facade.
 type Factory struct {

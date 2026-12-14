@@ -119,6 +119,7 @@ func parseSVG(xmlBytes []byte, dpi float64, limits ResourceLimits) (*parsedSVG, 
 		depth        int
 		nodeCount    int
 		sawRoot      bool
+		rootClosed   bool
 		skipDepth    int
 		rootAttrs    []xml.Attr
 		commands     []svgDrawCmd
@@ -149,6 +150,9 @@ func parseSVG(xmlBytes []byte, dpi float64, limits ResourceLimits) (*parsedSVG, 
 				return nil, newError(ErrLimitExceeded, "SVG XML nesting depth exceeded limit")
 			}
 			tag := strings.ToLower(t.Name.Local)
+			if rootClosed {
+				return nil, newError(ErrRender, "unexpected trailing element after SVG root")
+			}
 			if !sawRoot {
 				if tag != "svg" {
 					return nil, newError(ErrRender, "SVG root element must be <svg>")
@@ -174,6 +178,9 @@ func parseSVG(xmlBytes []byte, dpi float64, limits ResourceLimits) (*parsedSVG, 
 				continue
 			}
 
+			if len(stateStack) == 0 {
+				return nil, newError(ErrRender, "unexpected SVG element outside root")
+			}
 			parentState := stateStack[len(stateStack)-1]
 			state := applySVGPaintAttrs(t.Attr, parentState)
 			if !pdfOperandsFinite(state.transform[:]...) || !pdfOperandsFinite(state.strokeWidth) {
@@ -191,6 +198,9 @@ func parseSVG(xmlBytes []byte, dpi float64, limits ResourceLimits) (*parsedSVG, 
 				skipDepth--
 			} else if len(stateStack) > 0 {
 				stateStack = stateStack[:len(stateStack)-1]
+				if sawRoot && len(stateStack) == 0 {
+					rootClosed = true
+				}
 			}
 		case xml.CharData, xml.Comment, xml.ProcInst:
 			nodeCount++

@@ -2,10 +2,13 @@ package pdf_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"net/netip"
 	"os"
@@ -370,4 +373,243 @@ func TestFilenameDotCollapseFallback(t *testing.T) {
 	if !strings.Contains(disp, "filename=document.pdf;") || !strings.Contains(disp, "filename*=utf-8''..%25") {
 		t.Fatalf("expected dot-collapse fallback to document.pdf, got %q", disp)
 	}
+}
+
+type staticRemoteHTMLResolver struct {
+	resolvedURL string
+	seenBase    pdf.BaseContext
+	calls       int
+}
+
+func (r *staticRemoteHTMLResolver) Resolve(ref string, base pdf.BaseContext, _ *pdf.EngineOptions) (pdf.ResolvedResource, error) {
+	r.calls++
+	if r.calls == 1 {
+		return pdf.ResolvedResource{
+			Bytes:        []byte(`<link rel="stylesheet" href="sub/style.css"><p>Remote Doc</p>`),
+			MIMEType:     "text/html",
+			ResolvedPath: r.resolvedURL,
+		}, nil
+	}
+	r.seenBase = base
+	return pdf.ResolvedResource{
+		Bytes:    []byte("p { color: #004488; }"),
+		MIMEType: "text/css",
+	}, nil
+}
+
+func TestSecurityGateHardeningRegressions(t *testing.T) {
+	// 1. Malformed SVG with trailing root element (<svg/><A>) must not panic.
+	mem := pdf.NewMemoryResourceResolver()
+	mem.Insert("a.svg", []byte("<svg/><A>"))
+	doc := pdf.NewDocument().SetResolver(mem)
+	doc.LoadHTML(`<div style="width: 40pt; height: 20pt; background: #000 url(a.svg) no-repeat">Safe</div><svg/><A>`)
+	if out, err := doc.Output(); err != nil || !bytes.HasPrefix(out, []byte("%PDF-1.7")) {
+		t.Fatalf("malformed trailing SVG root should degrade cleanly without panic, err=%v", err)
+	}
+
+	// 2. Extreme CSS background position/size must never overflow tile index conversion or panic.
+	img1 := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	img1.SetNRGBA(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img1); err != nil {
+		t.Fatal(err)
+	}
+	mem = pdf.NewMemoryResourceResolver()
+	mem.Insert("t.png", pngBuf.Bytes())
+	doc = pdf.NewDocument().SetResolver(mem)
+	doc.LoadHTML(`<div style="width: 200pt; height: 100pt; background: #eee url(t.png) repeat -1e30pt -1e30pt / 1pt 1pt">Safe</div>`)
+	if out, err := doc.Output(); err != nil || !bytes.HasPrefix(out, []byte("%PDF-1.7")) {
+		t.Fatalf("extreme background-position should skip safely without overflow/panic, err=%v", err)
+	}
+
+	// 3. Inline nowrap token flood must fail ErrLimitExceeded without unbounded allocation.
+	opts := pdf.DefaultEngineOptions()
+	opts.Limits.MaxDrawOps = 500
+	doc = pdf.NewDocumentWithOptions(opts)
+	doc.LoadHTML(`<p style="white-space: nowrap">` + strings.Repeat("a ", 10000) + `</p>`)
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for inline nowrap flood, got %v", err)
+	}
+
+	// 4. CSS selector/declaration budgets and non-quadratic margin-box content parsing.
+	opts = pdf.DefaultEngineOptions()
+	opts.Limits.MaxCSSRules = 2
+	doc = pdf.NewDocumentWithOptions(opts)
+	doc.LoadHTML(`<style>p { ` + strings.Repeat("color: red; ", 400) + ` }</style><p>x</p>`)
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for declaration flood inside single rule, got %v", err)
+	}
+	doc = pdf.NewDocument()
+	doc.LoadHTML(`<style>@page { @bottom-center { content: ` + strings.Repeat("x", 8000) + ` "ok"; } }</style><p>Fast</p>`)
+	if _, err := doc.Output(); err != nil {
+		t.Fatalf("unrecognized margin content tokens should parse linearly, got %v", err)
+	}
+
+	// 5. Malformed SFNT cmap with 32-bit-overflow offset and huge format-12 numGroups rejected safely.
+	malformedCmap := make([]byte, 32)
+	binary.BigEndian.PutUint16(malformedCmap[2:4], 2) // 2 subtables
+	// Subtable 0: offset 0xFFFFFFFF (wraps negative on 32-bit int)
+	binary.BigEndian.PutUint32(malformedCmap[8:12], 0xFFFFFFFF)
+	// Subtable 1: offset 20, format 12 with numGroups = 0x80000000
+	binary.BigEndian.PutUint32(malformedCmap[16:20], 20)
+	binary.BigEndian.PutUint16(malformedCmap[20:22], 12)
+	binary.BigEndian.PutUint32(malformedCmap[32-12+12-12:32-12+16-12], 0) // keep bounds safe
+	// Build a valid OS/2 font with malformed cmap table directly.
+	badCmapFont := buildFontWithCustomCmap(t, []byte{
+		0, 0, 0, 2, // version=0, numTables=2
+		0, 3, 0, 10, 0xFF, 0xFF, 0xFF, 0xFF, // subtable 0: offset 0xFFFFFFFF
+		0, 3, 0, 10, 0, 0, 0, 20, // subtable 1: offset 20
+		0, 12, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0x80, 0x00, 0x00, 0x00, // format 12, numGroups=0x80000000
+	})
+	doc = pdf.NewDocument()
+	doc.RegisterFont(pdf.FontRegistration{Family: "BadCmap", Data: badCmapFont})
+	doc.LoadHTML(`<p style="font-family: BadCmap">Hello</p>`)
+	if _, err := doc.Output(); err != nil {
+		t.Fatalf("malformed cmap should fail gracefully without panic, got %v", err)
+	}
+
+	// 6. LoadHTMLBytes rejects oversized input before decoding AND decoded expansion over MaxHTMLBytes.
+	opts = pdf.DefaultEngineOptions()
+	opts.Limits.MaxHTMLBytes = 32
+	doc = pdf.NewDocumentWithOptions(opts)
+	if err := doc.LoadHTMLBytes(bytes.Repeat([]byte("a"), 33), "utf-8"); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected LoadHTMLBytes to reject raw > MaxHTMLBytes, got %v", err)
+	}
+	// 25 bytes of ISO-8859-1 0xE9 ('é') decodes to 50 UTF-8 bytes (> 32).
+	if err := doc.LoadHTMLBytes(bytes.Repeat([]byte{0xE9}, 25), "ISO-8859-1"); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected LoadHTMLBytes to reject decoded expansion > MaxHTMLBytes, got %v", err)
+	}
+
+	// 7. Preflight HTML depth and text-node budgets reject deep nesting before tree construction.
+	opts = pdf.DefaultEngineOptions()
+	opts.Limits.MaxNestingDepth = 16
+	doc = pdf.NewDocumentWithOptions(opts)
+	doc.LoadHTML(strings.Repeat("<div>", 40) + "deep" + strings.Repeat("</div>", 40))
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for deep HTML nesting, got %v", err)
+	}
+
+	// 8. Retained asset byte budget bounds repeated JPEGs and deduplicates repeated @font-face fonts.
+	var jpgBuf bytes.Buffer
+	img2 := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	if err := jpeg.Encode(&jpgBuf, img2, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	opts = pdf.DefaultEngineOptions()
+	opts.Limits.MaxOutputBytes = len(jpgBuf.Bytes()) + 200
+	opts.Limits.MaxDecodedImageBytes = len(jpgBuf.Bytes()) + 200
+	mem = pdf.NewMemoryResourceResolver()
+	mem.Insert("a.jpg", jpgBuf.Bytes())
+	mem.Insert("b.jpg", jpgBuf.Bytes())
+	doc = pdf.NewDocumentWithOptions(opts).SetResolver(mem)
+	doc.LoadHTML(`<img src="a.jpg"><img src="b.jpg">`)
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded when aggregate retained JPEGs exceed budget, got %v", err)
+	}
+
+	// 9. Built-in resolvers reject allowlisted remote URLs offline without DNS lookup; IPv6 zones rejected; cancelled ctx respected.
+	opts = pdf.DefaultEngineOptions()
+	opts.EnableRemote = true
+	opts.AllowedRemoteHosts = []string{"nonexistent.example.invalid"}
+	if _, err := (pdf.LocalResourceResolver{}).Resolve("https://nonexistent.example.invalid/a.png", pdf.BaseContext{}, &opts); !errors.Is(err, pdf.ErrResourceDenied) || !strings.Contains(err.Error(), "no remote HTTP fetcher") {
+		t.Fatalf("LocalResourceResolver must fail offline without DNS lookup, got %v", err)
+	}
+	if _, err := pdf.NewMemoryResourceResolver().Resolve("https://nonexistent.example.invalid/a.png", pdf.BaseContext{}, &opts); !errors.Is(err, pdf.ErrResourceDenied) || !strings.Contains(err.Error(), "no remote HTTP fetcher") {
+		t.Fatalf("MemoryResourceResolver must fail offline without DNS lookup, got %v", err)
+	}
+	if pdf.IsPublicIP(netip.MustParseAddr("2001:4860:4860::8888%eth0")) {
+		t.Fatalf("IsPublicIP must reject IPv6 addresses with zone IDs")
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := pdf.ValidateRemoteURLWithAddressesContext(cancelled, "https://nonexistent.example.invalid/a.png", &opts); !errors.Is(err, pdf.ErrResourceDenied) {
+		t.Fatalf("ValidateRemoteURLWithAddressesContext with cancelled ctx must fail closed, got %v", err)
+	}
+
+	// 10. LoadFile preserves remote scheme/host/dir when a custom resolver returns a remote ResolvedPath.
+	remoteRes := &staticRemoteHTMLResolver{resolvedURL: "https://assets.example.invalid/docs/report.html"}
+	doc = pdf.NewDocument().SetResolver(remoteRes)
+	if err := doc.LoadFile("https://assets.example.invalid/docs/report.html"); err != nil {
+		t.Fatalf("LoadFile with custom remote resolver failed: %v", err)
+	}
+	if _, err := doc.Output(); err != nil {
+		t.Fatalf("Output after remote LoadFile failed: %v", err)
+	}
+	if remoteRes.seenBase.Protocol != "https://" || remoteRes.seenBase.Host != "assets.example.invalid" || remoteRes.seenBase.Path != "/docs/" {
+		t.Fatalf("LoadFile lost remote base context: got %+v", remoteRes.seenBase)
+	}
+
+	// 11. AddInfoMap is atomic when an invalid key appears alongside a valid key.
+	doc = pdf.NewDocument()
+	doc.LoadHTML("<p>Atomic info</p>")
+	if err := doc.AddInfo("Author", "Original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Render(); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.AddInfoMap(map[string]string{"Author": "Changed", "UnknownKey": "Bad"}); !errors.Is(err, pdf.ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for unknown key, got %v", err)
+	}
+	if got := doc.Info().Author; got != "Original" {
+		t.Fatalf("AddInfoMap mutated Author on error: got %q want Original", got)
+	}
+
+	// 12. MaxFontDirEntries stops directory enumeration cleanly through open root handle.
+	fontDir := t.TempDir()
+	for i := 0; i < 6; i++ {
+		if err := os.WriteFile(filepath.Join(fontDir, fmt.Sprintf("f%d.txt", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts = pdf.DefaultEngineOptions()
+	opts.FontDirs = []string{fontDir}
+	opts.Limits.MaxFontDirEntries = 3
+	doc = pdf.NewDocumentWithOptions(opts)
+	doc.LoadHTML("<p>Font dir cap</p>")
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected ErrLimitExceeded for font dir entries > 3, got %v", err)
+	}
+}
+
+func buildFontWithCustomCmap(t *testing.T, cmap []byte) []byte {
+	t.Helper()
+	os2 := make([]byte, 96)
+	binary.BigEndian.PutUint16(os2[0:2], 4)
+	head := make([]byte, 54)
+	binary.BigEndian.PutUint16(head[18:20], 1000)
+	hhea := make([]byte, 36)
+	binary.BigEndian.PutUint16(hhea[34:36], 1)
+	hmtx := []byte{0x02, 0x58, 0, 0}
+	glyf := []byte{0, 0, 0, 0}
+
+	type tbl struct {
+		tag  string
+		data []byte
+	}
+	tables := []tbl{
+		{"OS/2", os2},
+		{"cmap", cmap},
+		{"glyf", glyf},
+		{"head", head},
+		{"hhea", hhea},
+		{"hmtx", hmtx},
+	}
+	headerLen := 12 + len(tables)*16
+	var out bytes.Buffer
+	out.Write([]byte{0, 1, 0, 0})
+	_ = binary.Write(&out, binary.BigEndian, uint16(len(tables)))
+	out.Write([]byte{0, 0, 0, 0, 0, 0})
+	offset := headerLen
+	for _, tb := range tables {
+		out.WriteString(tb.tag)
+		_ = binary.Write(&out, binary.BigEndian, uint32(0))
+		_ = binary.Write(&out, binary.BigEndian, uint32(offset))
+		_ = binary.Write(&out, binary.BigEndian, uint32(len(tb.data)))
+		offset += len(tb.data)
+	}
+	for _, tb := range tables {
+		out.Write(tb.data)
+	}
+	return out.Bytes()
 }

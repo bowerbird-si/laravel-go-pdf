@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bowerbird-si/laravel-go-pdf"
@@ -205,6 +206,17 @@ func TestConformanceHTMLAll14Cases(t *testing.T) {
 			}
 			doc.SetResolver(mem)
 		}
+		if paperName, ok := c.Input["paper"].(string); ok && paperName != "" {
+			ori := pdf.OrientationPortrait
+			if rawOri, ok := c.Input["orientation"].(string); ok && rawOri != "" {
+				parsedOri, err := pdf.ParseOrientation(rawOri)
+				if err != nil {
+					t.Fatalf("case %s: parse orientation %q: %v", c.ID, rawOri, err)
+				}
+				ori = parsedOri
+			}
+			doc.SetPaperNamed(paperName, ori)
+		}
 		if c.ID == "utf8-accents" {
 			doc.RegisterFont(pdf.FontRegistration{Family: "DejaVu Sans", Data: testTTF})
 		}
@@ -221,7 +233,12 @@ func TestConformanceHTMLAll14Cases(t *testing.T) {
 			t.Errorf("case %s: invalid header/version", c.ID)
 		}
 		expectedBoxes := parseBoxes(t, phpPDF)
-		assertRectApprox(t, facts.mediaBoxesPt[0], expectedBoxes[0], 0.05, c.ID)
+		if facts.pageCount != len(expectedBoxes) {
+			t.Errorf("case %s: page_count got=%d want=%d", c.ID, facts.pageCount, len(expectedBoxes))
+		}
+		for i := 0; i < len(expectedBoxes) && i < len(facts.mediaBoxesPt); i++ {
+			assertRectApprox(t, facts.mediaBoxesPt[i], expectedBoxes[i], 0.05, c.ID)
+		}
 
 		switch c.ID {
 		case "page-margin-counter":
@@ -232,10 +249,19 @@ func TestConformanceHTMLAll14Cases(t *testing.T) {
 			if pages := facts.textPages("Sheet 2"); len(pages) != 1 || pages[0] != 2 {
 				t.Errorf("case %s: expected 'Sheet 2' on page 2, got %v (texts=%v)", c.ID, pages, facts.pageTexts)
 			}
+			if pages := facts.textPages("Counter specimen"); len(pages) != 1 || pages[0] != 1 {
+				t.Errorf("case %s: expected 'Counter specimen' on page 1, got %v", c.ID, pages)
+			}
+			if pages := facts.textPages("Next sheet"); len(pages) != 1 || pages[0] != 2 {
+				t.Errorf("case %s: expected 'Next sheet' on page 2, got %v", c.ID, pages)
+			}
 		case "inline-svg":
 			// Port extension: inline <svg> paints vector graphics with requested RGB color (navy = [0, 0, 128]).
 			if !facts.rgbPresent([3]uint8{0, 0, 128}) {
 				t.Errorf("case %s: expected inline SVG fill color navy [0,0,128] on page 1", c.ID)
+			}
+			if pages := facts.textPages("Vector specimen"); len(pages) != 1 || pages[0] != 1 {
+				t.Errorf("case %s: expected 'Vector specimen' on page 1, got %v", c.ID, pages)
 			}
 		default:
 			if tpMap, ok := phpPDF["text_pages"].(map[string]any); ok {
@@ -253,6 +279,18 @@ func TestConformanceHTMLAll14Cases(t *testing.T) {
 						if gotPages[i] != int(ep.(float64)) {
 							t.Errorf("case %s: probe %q page[%d] got=%d want=%d", c.ID, probe, i, gotPages[i], int(ep.(float64)))
 						}
+					}
+				}
+			}
+			if rgbPresent, ok := phpPDF["rgb_present"].(bool); ok && rgbPresent {
+				if rawProbe, ok := c.Input["rgb_probe"].([]any); ok && len(rawProbe) == 3 {
+					probe := [3]uint8{
+						uint8(rawProbe[0].(float64)),
+						uint8(rawProbe[1].(float64)),
+						uint8(rawProbe[2].(float64)),
+					}
+					if !facts.rgbPresent(probe) {
+						t.Errorf("case %s: expected RGB probe %v to be painted in PDF", c.ID, probe)
 					}
 				}
 			}
@@ -326,7 +364,18 @@ func TestConformanceBackgroundImagesAll9Cases(t *testing.T) {
 		}
 		facts := parsePDFFacts(data)
 		phpPDF := c.PHP["pdf"].(map[string]any)
+		expectedBoxes := parseBoxes(t, phpPDF)
+		if facts.pageCount != len(expectedBoxes) {
+			t.Errorf("case %s: page_count got=%d want=%d", c.ID, facts.pageCount, len(expectedBoxes))
+		}
+		for i := 0; i < len(expectedBoxes) && i < len(facts.mediaBoxesPt); i++ {
+			assertRectApprox(t, facts.mediaBoxesPt[i], expectedBoxes[i], 0.05, c.ID)
+		}
 		wantImages := int(phpPDF["image_count"].(float64))
+		streamText := ""
+		if len(facts.rawStreams) > 0 {
+			streamText = string(facts.rawStreams[0])
+		}
 		if wantImages == 0 {
 			if facts.imageCount != 0 {
 				t.Errorf("case %s: expected 0 painted images, got %d", c.ID, facts.imageCount)
@@ -335,8 +384,44 @@ func TestConformanceBackgroundImagesAll9Cases(t *testing.T) {
 			if facts.imageXObjectCount != wantImages {
 				t.Errorf("case %s: expected %d image XObject(s), got %d (painted=%d)", c.ID, wantImages, facts.imageXObjectCount, facts.imageCount)
 			}
-			if facts.imageCount < wantImages {
-				t.Errorf("case %s: expected at least %d painted image ops, got %d", c.ID, wantImages, facts.imageCount)
+			if !strings.Contains(streamText, "W n") {
+				t.Errorf("case %s: expected background clip operator (W n) in content stream", c.ID)
+			}
+			switch c.ID {
+			case "background-repeat":
+				// 90pt x 45pt box tiled by 15pt x 10pt -> 6 * 5 = 30 painted tiles sharing 1 XObject.
+				if facts.imageCount != 30 {
+					t.Errorf("case %s: expected 30 tiled paints (6x5), got %d", c.ID, facts.imageCount)
+				}
+			case "background-repeat-x":
+				// 90pt x 45pt box tiled horizontally by 15pt x 10pt -> 6 painted tiles.
+				if facts.imageCount != 6 {
+					t.Errorf("case %s: expected 6 repeat-x tiles, got %d", c.ID, facts.imageCount)
+				}
+			case "background-repeat-y":
+				// 90pt x 45pt box tiled vertically by 15pt x 10pt -> 5 painted tiles.
+				if facts.imageCount != 5 {
+					t.Errorf("case %s: expected 5 repeat-y tiles, got %d", c.ID, facts.imageCount)
+				}
+			case "background-shorthand":
+				if facts.imageCount != 1 {
+					t.Errorf("case %s: expected 1 painted tile for no-repeat shorthand, got %d", c.ID, facts.imageCount)
+				}
+				if !strings.Contains(streamText, "24 0 0 12 ") {
+					t.Errorf("case %s: expected 24pt x 12pt transform matrix in stream", c.ID)
+				}
+			case "background-contain":
+				if facts.imageCount != 1 {
+					t.Errorf("case %s: expected 1 painted tile for contain, got %d", c.ID, facts.imageCount)
+				}
+				// 5x3 intrinsic image contained inside 90pt x 45pt -> 75pt x 45pt.
+				if !strings.Contains(streamText, "75 0 0 45 ") {
+					t.Errorf("case %s: expected 75pt x 45pt contained scale matrix in stream", c.ID)
+				}
+			default:
+				if facts.imageCount != wantImages {
+					t.Errorf("case %s: expected %d painted tile(s), got %d", c.ID, wantImages, facts.imageCount)
+				}
 			}
 		}
 		if tpMap, ok := phpPDF["text_pages"].(map[string]any); ok {
@@ -351,5 +436,20 @@ func TestConformanceBackgroundImagesAll9Cases(t *testing.T) {
 				t.Errorf("case %s: expected resource diagnostic", c.ID)
 			}
 		}
+	}
+}
+
+func TestLegacyISO88591DecodingAndOutput(t *testing.T) {
+	doc := pdf.NewDocument()
+	if err := doc.LoadHTMLBytes([]byte("<p>Caf\xe9 menu</p>"), "ISO-8859-1"); err != nil {
+		t.Fatalf("LoadHTMLBytes ISO-8859-1 failed: %v", err)
+	}
+	out, err := doc.Output()
+	if err != nil {
+		t.Fatalf("Output failed: %v", err)
+	}
+	facts := parsePDFFacts(out)
+	if pages := facts.textPages("Café menu"); len(pages) != 1 || pages[0] != 1 {
+		t.Fatalf("expected decoded ISO-8859-1 text 'Café menu' on page 1, got %v (texts=%v)", pages, facts.pageTexts)
 	}
 }

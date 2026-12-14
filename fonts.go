@@ -1,12 +1,16 @@
 package pdf
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -191,33 +195,65 @@ func embeddedFontResourceKey(index int) string {
 	return fmt.Sprintf("FT%d", index+1)
 }
 
+const maxEmbeddedFontsPerDoc = 64
+
+type sharedFontPayload struct {
+	data   []byte
+	parsed *sfntFont
+}
+
 type fontRegistry struct {
 	embedded           []*embeddedFont
+	byHash             map[[32]byte]*sharedFontPayload
 	usedBase14         map[base14Font]bool
 	missingGlyphWarned map[rune]bool
 }
 
 func newFontRegistry() *fontRegistry {
 	return &fontRegistry{
+		byHash:             make(map[[32]byte]*sharedFontPayload),
 		usedBase14:         make(map[base14Font]bool),
 		missingGlyphWarned: make(map[rune]bool),
 	}
 }
 
-func (r *fontRegistry) registerFace(reg FontRegistration, diagnostics *[]Diagnostic) {
-	r.registerRaw(reg.Family, reg.Bold, reg.Italic, slices.Clone(reg.Data), diagnostics)
+func (r *fontRegistry) registerFaceWithBudget(reg FontRegistration, budget *resourceBudget, diagnostics *[]Diagnostic) error {
+	return r.registerRawWithBudget(reg.Family, reg.Bold, reg.Italic, reg.Data, budget, diagnostics)
 }
 
-func (r *fontRegistry) registerRaw(family string, bold, italic bool, data []byte, diagnostics *[]Diagnostic) {
-	parsed, errMsg := parseSFNT(data)
-	if errMsg != "" {
+func (r *fontRegistry) registerRawWithBudget(family string, bold, italic bool, data []byte, budget *resourceBudget, diagnostics *[]Diagnostic) error {
+	if len(r.embedded) >= maxEmbeddedFontsPerDoc {
 		*diagnostics = append(*diagnostics, Diagnostic{
 			Kind:    DiagnosticFont,
-			Message: fmt.Sprintf("font %q rejected: %s", family, errMsg),
+			Message: fmt.Sprintf("font %q skipped: exceeded maximum of %d embedded fonts per document", family, maxEmbeddedFontsPerDoc),
 		})
-		return
+		return nil
 	}
 
+	sum := sha256.Sum256(data)
+	shared, cached := r.byHash[sum]
+	if !cached {
+		parsed, errMsg := parseSFNT(data)
+		if errMsg != "" {
+			*diagnostics = append(*diagnostics, Diagnostic{
+				Kind:    DiagnosticFont,
+				Message: fmt.Sprintf("font %q rejected: %s", family, errMsg),
+			})
+			return nil
+		}
+		if budget != nil {
+			if err := budget.chargeRetainedAsset(len(data)); err != nil {
+				return err
+			}
+		}
+		shared = &sharedFontPayload{
+			data:   slices.Clone(data),
+			parsed: parsed,
+		}
+		r.byHash[sum] = shared
+	}
+
+	parsed := shared.parsed
 	psName := parsed.postscriptName
 	if psName == "" {
 		psName = sanitizePSName(family)
@@ -230,7 +266,7 @@ func (r *fontRegistry) registerRaw(family string, bold, italic bool, data []byte
 		postscriptName: psName,
 		bold:           bold,
 		italic:         italic,
-		data:           data,
+		data:           shared.data,
 		parsed:         parsed,
 		unitsPerEm:     parsed.unitsPerEm,
 		ascender:       parsed.ascender,
@@ -239,16 +275,24 @@ func (r *fontRegistry) registerRaw(family string, bold, italic bool, data []byte
 		bbox:           parsed.bbox,
 		usedGlyphs:     make(map[uint16]usedGlyph),
 	})
+	return nil
 }
 
-func (r *fontRegistry) registerDirectoryFace(name string, data []byte, diagnostics *[]Diagnostic) {
-	parsed, errMsg := parseSFNT(data)
-	if errMsg != "" {
-		*diagnostics = append(*diagnostics, Diagnostic{
-			Kind:    DiagnosticFont,
-			Message: fmt.Sprintf("font %q rejected: %s", name, errMsg),
-		})
-		return
+func (r *fontRegistry) registerDirectoryFace(name string, data []byte, budget *resourceBudget, diagnostics *[]Diagnostic) error {
+	sum := sha256.Sum256(data)
+	var parsed *sfntFont
+	if shared, ok := r.byHash[sum]; ok {
+		parsed = shared.parsed
+	} else {
+		var errMsg string
+		parsed, errMsg = parseSFNT(data)
+		if errMsg != "" {
+			*diagnostics = append(*diagnostics, Diagnostic{
+				Kind:    DiagnosticFont,
+				Message: fmt.Sprintf("font %q rejected: %s", name, errMsg),
+			})
+			return nil
+		}
 	}
 	family := parsed.familyName
 	if family == "" {
@@ -262,10 +306,10 @@ func (r *fontRegistry) registerDirectoryFace(name string, data []byte, diagnosti
 	italic := parsed.isItalic
 	for _, existing := range r.embedded {
 		if strings.EqualFold(existing.family, family) && existing.bold == bold && existing.italic == italic {
-			return
+			return nil
 		}
 	}
-	r.registerRaw(family, bold, italic, data, diagnostics)
+	return r.registerRawWithBudget(family, bold, italic, data, budget, diagnostics)
 }
 
 func (r *fontRegistry) resolve(families []string, bold, italic bool, defaultFont string) fontID {
@@ -420,7 +464,7 @@ type cachedFontFile struct {
 	data    []byte
 }
 
-func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRegistry, diagnostics *[]Diagnostic) error {
+func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRegistry, budget *resourceBudget, diagnostics *[]Diagnostic) error {
 	limits := options.Limits
 	entriesLeft := limits.MaxFontDirEntries
 	bytesLeft := limits.MaxFontDirBytes
@@ -435,23 +479,40 @@ func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRe
 		if err != nil {
 			continue
 		}
-		dirEntries, err := os.ReadDir(dirPath)
+		// Enumerate through the open root handle in bounded chunks so large directories
+		// fail MaxFontDirEntries without reading or sorting unbounded entries or re-resolving dirPath.
+		dirFile, err := root.Open(".")
 		if err != nil {
 			_ = root.Close()
 			continue
 		}
 		var candidates []string
-		for _, ent := range dirEntries {
-			if entriesLeft <= 0 {
-				_ = root.Close()
-				return newError(ErrLimitExceeded, "font directory entry count exceeded limit")
+		for {
+			chunkSize := entriesLeft + 1
+			if chunkSize > 256 {
+				chunkSize = 256
 			}
-			entriesLeft--
-			name := ent.Name()
-			if strings.EqualFold(filepath.Ext(name), ".ttf") {
-				candidates = append(candidates, name)
+			dirEntries, readErr := dirFile.ReadDir(chunkSize)
+			for _, ent := range dirEntries {
+				if entriesLeft <= 0 {
+					_ = dirFile.Close()
+					_ = root.Close()
+					return newError(ErrLimitExceeded, "font directory entry count exceeded limit")
+				}
+				entriesLeft--
+				name := ent.Name()
+				if strings.EqualFold(filepath.Ext(name), ".ttf") {
+					candidates = append(candidates, name)
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				break
 			}
 		}
+		_ = dirFile.Close()
 		slices.Sort(candidates)
 		for _, name := range candidates {
 			f, info, err := openRegularInRoot(root, name)
@@ -488,7 +549,10 @@ func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRe
 			if int64(len(raw)) == info.Size() {
 				c.entries[key] = cachedFontFile{size: info.Size(), modTime: info.ModTime(), data: raw}
 			}
-			fonts.registerDirectoryFace(name, raw, diagnostics)
+			if err := fonts.registerDirectoryFace(name, raw, budget, diagnostics); err != nil {
+				_ = root.Close()
+				return err
+			}
 		}
 		_ = root.Close()
 	}
@@ -662,52 +726,82 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 	if len(cmap) < 4 {
 		return
 	}
-	numSubtables := int(binary.BigEndian.Uint16(cmap[2:4]))
-	if 4+numSubtables*8 > len(cmap) {
+	cmapLen := uint64(len(cmap))
+	numSubtables := uint64(binary.BigEndian.Uint16(cmap[2:4]))
+	if 4+numSubtables*8 > cmapLen {
 		return
 	}
-	for i := 0; i < numSubtables; i++ {
-		rec := 4 + i*8
-		off := int(binary.BigEndian.Uint32(cmap[rec+4 : rec+8]))
-		if off < 0 || off+2 > len(cmap) {
+	for i := uint64(0); i < numSubtables; i++ {
+		rec := int(4 + i*8)
+		off := uint64(binary.BigEndian.Uint32(cmap[rec+4 : rec+8]))
+		if off >= cmapLen || cmapLen-off < 2 {
 			continue
 		}
-		sub := cmap[off:]
+		sub := cmap[int(off):]
+		subLen := uint64(len(sub))
 		format := binary.BigEndian.Uint16(sub[0:2])
-		if format == 12 && len(sub) >= 16 && len(f.cmapFormat12) == 0 {
-			numGroups := int(binary.BigEndian.Uint32(sub[12:16]))
-			maxGroups := (len(sub) - 16) / 12
-			if numGroups > maxGroups {
-				numGroups = maxGroups
+		if format == 12 && subLen >= 16 && len(f.cmapFormat12) == 0 {
+			numGroupsU := uint64(binary.BigEndian.Uint32(sub[12:16]))
+			maxGroups := (subLen - 16) / 12
+			if numGroupsU == 0 || numGroupsU > maxGroups || numGroupsU > 100_000 {
+				continue
 			}
-			if numGroups > 100_000 {
-				numGroups = 100_000
-			}
+			numGroups := int(numGroupsU)
 			groups := make([]cmapGroup12, 0, numGroups)
+			valid := true
 			for g := 0; g < numGroups; g++ {
 				goff := 16 + g*12
-				groups = append(groups, cmapGroup12{
+				grp := cmapGroup12{
 					startChar:  binary.BigEndian.Uint32(sub[goff : goff+4]),
 					endChar:    binary.BigEndian.Uint32(sub[goff+4 : goff+8]),
 					startGlyph: binary.BigEndian.Uint32(sub[goff+8 : goff+12]),
-				})
+				}
+				if grp.startChar > grp.endChar {
+					valid = false
+					break
+				}
+				if g > 0 && grp.startChar <= groups[g-1].endChar {
+					valid = false
+					break
+				}
+				groups = append(groups, grp)
 			}
-			f.cmapFormat12 = groups
-		} else if format == 4 && len(sub) >= 14 && f.cmapFormat4 == nil {
-			segCountX2 := int(binary.BigEndian.Uint16(sub[6:8]))
-			segCount := segCountX2 / 2
-			endCodesOff := 14
+			if valid && len(groups) > 0 {
+				f.cmapFormat12 = groups
+			}
+		} else if format == 4 && subLen >= 14 && f.cmapFormat4 == nil {
+			segCountX2 := uint64(binary.BigEndian.Uint16(sub[6:8]))
+			if segCountX2 == 0 || segCountX2%2 != 0 {
+				continue
+			}
+			segCount := int(segCountX2 / 2)
+			endCodesOff := uint64(14)
 			startCodesOff := endCodesOff + segCountX2 + 2
 			idDeltaOff := startCodesOff + segCountX2
 			idRangeOff := idDeltaOff + segCountX2
-			if segCount > 0 && idRangeOff+segCountX2 <= len(sub) {
+			if idRangeOff+segCountX2 > subLen {
+				continue
+			}
+			// Validate monotonic endCodes and startCode <= endCode once so mapCodepoint can binary-search safely.
+			valid := true
+			var prevEnd uint16
+			for i := 0; i < segCount; i++ {
+				endCode := binary.BigEndian.Uint16(sub[int(endCodesOff)+i*2 : int(endCodesOff)+i*2+2])
+				startCode := binary.BigEndian.Uint16(sub[int(startCodesOff)+i*2 : int(startCodesOff)+i*2+2])
+				if startCode > endCode || (i > 0 && endCode < prevEnd) {
+					valid = false
+					break
+				}
+				prevEnd = endCode
+			}
+			if valid {
 				f.cmapFormat4 = &cmapSubtable4{
 					data:          sub,
 					segCount:      segCount,
-					endCodesOff:   endCodesOff,
-					startCodesOff: startCodesOff,
-					idDeltaOff:    idDeltaOff,
-					idRangeOff:    idRangeOff,
+					endCodesOff:   int(endCodesOff),
+					startCodesOff: int(startCodesOff),
+					idDeltaOff:    int(idDeltaOff),
+					idRangeOff:    int(idRangeOff),
 				}
 			}
 		}
@@ -715,15 +809,21 @@ func (f *sfntFont) parseCmap(cmap []byte) {
 }
 
 func (f *sfntFont) mapCodepoint(ch rune) (uint16, bool) {
+	if ch < 0 {
+		return 0, false
+	}
 	cp := uint32(ch)
 	if len(f.cmapFormat12) > 0 {
-		for _, g := range f.cmapFormat12 {
+		idx := sort.Search(len(f.cmapFormat12), func(i int) bool {
+			return f.cmapFormat12[i].endChar >= cp
+		})
+		if idx < len(f.cmapFormat12) {
+			g := f.cmapFormat12[idx]
 			if cp >= g.startChar && cp <= g.endChar {
 				gid := g.startGlyph + (cp - g.startChar)
 				if gid > 0 && gid <= 0xFFFF {
 					return uint16(gid), true
 				}
-				return 0, false
 			}
 		}
 		return 0, false
@@ -731,11 +831,11 @@ func (f *sfntFont) mapCodepoint(ch rune) (uint16, bool) {
 	if f.cmapFormat4 != nil && cp <= 0xFFFF {
 		c4 := f.cmapFormat4
 		u := uint16(cp)
-		for i := 0; i < c4.segCount; i++ {
-			endCode := binary.BigEndian.Uint16(c4.data[c4.endCodesOff+i*2 : c4.endCodesOff+i*2+2])
-			if u > endCode {
-				continue
-			}
+		i := sort.Search(c4.segCount, func(k int) bool {
+			endCode := binary.BigEndian.Uint16(c4.data[c4.endCodesOff+k*2 : c4.endCodesOff+k*2+2])
+			return endCode >= u
+		})
+		if i < c4.segCount {
 			startCode := binary.BigEndian.Uint16(c4.data[c4.startCodesOff+i*2 : c4.startCodesOff+i*2+2])
 			if u < startCode {
 				return 0, false

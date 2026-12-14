@@ -221,7 +221,106 @@ func (o EngineOptions) Clone() EngineOptions {
 	return cp
 }
 
-// Validate checks that numeric and enum fields in o are valid.
+// WithDefaults returns a copy of l where any zero-valued field is filled from
+// [DefaultResourceLimits]. Negative fields are preserved so [ResourceLimits.Validate]
+// rejects them explicitly.
+func (l ResourceLimits) WithDefaults() ResourceLimits {
+	d := DefaultResourceLimits()
+	if l.MaxHTMLBytes == 0 {
+		l.MaxHTMLBytes = d.MaxHTMLBytes
+	}
+	if l.MaxNestingDepth == 0 {
+		l.MaxNestingDepth = d.MaxNestingDepth
+	}
+	if l.MaxPages == 0 {
+		l.MaxPages = d.MaxPages
+	}
+	if l.MaxAssetBytes == 0 {
+		l.MaxAssetBytes = d.MaxAssetBytes
+	}
+	if l.MaxDecodedImageBytes == 0 {
+		l.MaxDecodedImageBytes = d.MaxDecodedImageBytes
+	}
+	if l.MaxAssetRequests == 0 {
+		l.MaxAssetRequests = d.MaxAssetRequests
+	}
+	if l.MaxHTMLNodes == 0 {
+		l.MaxHTMLNodes = d.MaxHTMLNodes
+	}
+	if l.MaxHTMLAttributes == 0 {
+		l.MaxHTMLAttributes = d.MaxHTMLAttributes
+	}
+	if l.MaxHTMLPayloadBytes == 0 {
+		l.MaxHTMLPayloadBytes = d.MaxHTMLPayloadBytes
+	}
+	if l.MaxCSSBytes == 0 {
+		l.MaxCSSBytes = d.MaxCSSBytes
+	}
+	if l.MaxCSSRules == 0 {
+		l.MaxCSSRules = d.MaxCSSRules
+	}
+	if l.MaxCSSDepth == 0 {
+		l.MaxCSSDepth = d.MaxCSSDepth
+	}
+	if l.MaxSVGNodes == 0 {
+		l.MaxSVGNodes = d.MaxSVGNodes
+	}
+	if l.MaxSVGDim == 0 {
+		l.MaxSVGDim = d.MaxSVGDim
+	}
+	if l.MaxPathOps == 0 {
+		l.MaxPathOps = d.MaxPathOps
+	}
+	if l.MaxDrawOps == 0 {
+		l.MaxDrawOps = d.MaxDrawOps
+	}
+	if l.MaxOutputBytes == 0 {
+		l.MaxOutputBytes = d.MaxOutputBytes
+	}
+	if l.MaxFontDirEntries == 0 {
+		l.MaxFontDirEntries = d.MaxFontDirEntries
+	}
+	if l.MaxFontDirBytes == 0 {
+		l.MaxFontDirBytes = d.MaxFontDirBytes
+	}
+	return l
+}
+
+// Validate checks that every quota field in l is strictly positive.
+func (l ResourceLimits) Validate() error {
+	checks := []struct {
+		name string
+		val  int
+	}{
+		{"max_html_bytes", l.MaxHTMLBytes},
+		{"max_nesting_depth", l.MaxNestingDepth},
+		{"max_pages", l.MaxPages},
+		{"max_asset_bytes", l.MaxAssetBytes},
+		{"max_decoded_image_bytes", l.MaxDecodedImageBytes},
+		{"max_asset_requests", l.MaxAssetRequests},
+		{"max_html_nodes", l.MaxHTMLNodes},
+		{"max_html_attributes", l.MaxHTMLAttributes},
+		{"max_html_payload_bytes", l.MaxHTMLPayloadBytes},
+		{"max_css_bytes", l.MaxCSSBytes},
+		{"max_css_rules", l.MaxCSSRules},
+		{"max_css_depth", l.MaxCSSDepth},
+		{"max_svg_nodes", l.MaxSVGNodes},
+		{"max_svg_dim", l.MaxSVGDim},
+		{"max_path_ops", l.MaxPathOps},
+		{"max_draw_ops", l.MaxDrawOps},
+		{"max_output_bytes", l.MaxOutputBytes},
+		{"max_font_dir_entries", l.MaxFontDirEntries},
+		{"max_font_dir_bytes", l.MaxFontDirBytes},
+	}
+	for _, c := range checks {
+		if c.val <= 0 {
+			return newError(ErrInvalidConfig, fmt.Sprintf("resource limit %s must be positive, got %d", c.name, c.val))
+		}
+	}
+	return nil
+}
+
+// Validate checks that numeric, enum, and resource-limit fields in o are valid.
 func (o EngineOptions) Validate() error {
 	if math.IsNaN(o.DPI) || math.IsInf(o.DPI, 0) || o.DPI <= 0 {
 		return newError(ErrInvalidConfig, fmt.Sprintf("dpi must be a positive finite number, got %v", o.DPI))
@@ -234,6 +333,9 @@ func (o EngineOptions) Validate() error {
 	}
 	if o.DefaultPaperOrientation != OrientationPortrait && o.DefaultPaperOrientation != OrientationLandscape {
 		return newError(ErrInvalidConfig, fmt.Sprintf("unsupported orientation %q", o.DefaultPaperOrientation))
+	}
+	if err := o.Limits.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -533,18 +635,21 @@ func (d *DocumentInfo) SetField(key, value string) error {
 	return nil
 }
 
-// MergeMap applies key-value pairs in deterministic key order.
+// MergeMap applies key-value pairs atomically in deterministic key order.
+// If any key is unsupported, d is left unchanged.
 func (d *DocumentInfo) MergeMap(fields map[string]string) error {
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	next := *d
 	for _, k := range keys {
-		if err := d.SetField(k, fields[k]); err != nil {
+		if err := next.SetField(k, fields[k]); err != nil {
 			return err
 		}
 	}
+	*d = next
 	return nil
 }
 

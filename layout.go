@@ -198,21 +198,22 @@ type layoutEngine struct {
 	budget      *resourceBudget
 	diagnostics *[]Diagnostic
 
-	pages           []laidOutPage
-	images          []decodedImage
-	assetCache      map[assetCacheKey]cachedAsset
-	bgIdentities    map[assetCacheKey]bool
-	bgTilesUsed     int
-	anchors         map[string]anchorTarget
-	outlines        []outlineEntry
-	curPage         int
-	curY            float64
-	pageHasContent  bool
-	pendingBreak    bool
-	selectorWork    *selectorWork
-	layoutLinesLeft int
-	drawOps         int
-	drawTextBytes   int
+	pages            []laidOutPage
+	images           []decodedImage
+	assetCache       map[assetCacheKey]cachedAsset
+	bgIdentities     map[assetCacheKey]bool
+	bgTilesUsed      int
+	anchors          map[string]anchorTarget
+	outlines         []outlineEntry
+	curPage          int
+	curY             float64
+	pageHasContent   bool
+	pendingBreak     bool
+	selectorWork     *selectorWork
+	layoutLinesLeft  int
+	inlinePiecesLeft int
+	drawOps          int
+	drawTextBytes    int
 }
 
 func layoutDocument(
@@ -234,22 +235,30 @@ func layoutDocument(
 	if lineBudget < 1000 {
 		lineBudget = 1000
 	}
+	pieceBudget := options.Limits.MaxDrawOps * 4
+	if pieceBudget < 4096 {
+		pieceBudget = 4096
+	}
+	if pieceBudget > 2_000_000 {
+		pieceBudget = 2_000_000
+	}
 
 	eng := &layoutEngine{
-		dom:             dom,
-		stylesheet:      ss,
-		apiRect:         apiRect,
-		options:         options,
-		base:            base,
-		resolver:        resolver,
-		fonts:           fonts,
-		budget:          budget,
-		diagnostics:     &diagnostics,
-		assetCache:      make(map[assetCacheKey]cachedAsset),
-		bgIdentities:    make(map[assetCacheKey]bool),
-		anchors:         make(map[string]anchorTarget),
-		selectorWork:    newSelectorWork(),
-		layoutLinesLeft: lineBudget,
+		dom:              dom,
+		stylesheet:       ss,
+		apiRect:          apiRect,
+		options:          options,
+		base:             base,
+		resolver:         resolver,
+		fonts:            fonts,
+		budget:           budget,
+		diagnostics:      &diagnostics,
+		assetCache:       make(map[assetCacheKey]cachedAsset),
+		bgIdentities:     make(map[assetCacheKey]bool),
+		anchors:          make(map[string]anchorTarget),
+		selectorWork:     newSelectorWork(),
+		layoutLinesLeft:  lineBudget,
+		inlinePiecesLeft: pieceBudget,
 	}
 
 	if err := eng.initFirstPage(); err != nil {
@@ -390,6 +399,14 @@ func (e *layoutEngine) chargeLineWork() error {
 		return newError(ErrLimitExceeded, "layout line work exceeded limit")
 	}
 	e.layoutLinesLeft--
+	return nil
+}
+
+func (e *layoutEngine) chargeInlinePiece() error {
+	if e.inlinePiecesLeft <= 0 {
+		return newError(ErrLimitExceeded, "inline layout piece budget exceeded limit")
+	}
+	e.inlinePiecesLeft--
 	return nil
 }
 
@@ -841,8 +858,9 @@ type layoutLine struct {
 	height float64
 }
 
-func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]layoutLine, error) {
-	var lines []layoutLine
+const maxPiecesPerLine = 4096
+
+func (e *layoutEngine) emitInlineLines(items []inlineItem, maxW float64, onLine func(layoutLine) error) error {
 	var cur layoutLine
 	lastWasSpace := true
 
@@ -863,13 +881,20 @@ func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]lay
 		if cur.height < minH {
 			cur.height = minH
 		}
-		lines = append(lines, cur)
-		cur = layoutLine{}
+		if err := onLine(cur); err != nil {
+			return err
+		}
+		cur.pieces = cur.pieces[:0]
+		cur.width = 0
+		cur.height = 0
 		lastWasSpace = true
 		return nil
 	}
 
 	addPiece := func(p linePiece, allowWrap bool) error {
+		if err := e.chargeInlinePiece(); err != nil {
+			return err
+		}
 		if allowWrap && len(cur.pieces) > 0 && cur.width+p.w > maxW+0.5 {
 			if err := flushLine(p.lineHeight); err != nil {
 				return err
@@ -878,6 +903,9 @@ func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]lay
 			if p.kind == pieceText && strings.TrimSpace(p.text) == "" {
 				return nil
 			}
+		}
+		if len(cur.pieces) >= maxPiecesPerLine {
+			return newError(ErrLimitExceeded, "single line inline piece count exceeded limit")
 		}
 		cur.pieces = append(cur.pieces, p)
 		cur.width += p.w
@@ -894,29 +922,41 @@ func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]lay
 		switch it.kind {
 		case inlineLineBreak:
 			if err := flushLine(it.lineHeight); err != nil {
-				return nil, err
+				return err
 			}
 		case inlineImage:
 			lastWasSpace = false
 			p := linePiece{kind: pieceImage, imgIndex: it.imgIndex, w: it.w, h: it.h, lineHeight: it.h, link: it.link}
 			if err := addPiece(p, true); err != nil {
-				return nil, err
+				return err
 			}
 		case inlineSVG:
 			lastWasSpace = false
 			p := linePiece{kind: pieceSVG, svg: it.svg, w: it.w, h: it.h, lineHeight: it.h, link: it.link}
 			if err := addPiece(p, true); err != nil {
-				return nil, err
+				return err
 			}
 		case inlineText:
 			if it.whiteSpace == wsPre || it.whiteSpace == wsPreWrap {
-				rawLines := strings.Split(strings.ReplaceAll(it.text, "\r\n", "\n"), "\n")
-				for idx, seg := range rawLines {
-					if idx > 0 {
+				src := it.text
+				first := true
+				for {
+					var seg string
+					var hasMore bool
+					if idx := strings.IndexByte(src, '\n'); idx >= 0 {
+						seg = strings.TrimSuffix(src[:idx], "\r")
+						src = src[idx+1:]
+						hasMore = true
+					} else {
+						seg = strings.TrimSuffix(src, "\r")
+						hasMore = false
+					}
+					if !first {
 						if err := flushLine(it.lineHeight); err != nil {
-							return nil, err
+							return err
 						}
 					}
+					first = false
 					if seg != "" {
 						w := e.fonts.measureText(it.font, it.fontSize, seg, e.diagnostics)
 						p := linePiece{
@@ -926,20 +966,22 @@ func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]lay
 							w: w, h: it.lineHeight,
 						}
 						if err := addPiece(p, it.whiteSpace == wsPreWrap); err != nil {
-							return nil, err
+							return err
 						}
 						lastWasSpace = false
+					}
+					if !hasMore {
+						break
 					}
 				}
 				continue
 			}
 
-			// Normal or nowrap whitespace collapsing.
-			words := tokenizeNormalText(it.text, &lastWasSpace)
+			// Incremental normal/nowrap whitespace collapsing without materializing a full slice.
 			allowWrap := it.whiteSpace != wsNoWrap
-			for _, tok := range words {
+			err := forEachNormalToken(it.text, &lastWasSpace, func(tok string) error {
 				if tok == " " && len(cur.pieces) == 0 {
-					continue
+					return nil
 				}
 				w := e.fonts.measureText(it.font, it.fontSize, tok, e.diagnostics)
 				p := linePiece{
@@ -948,55 +990,58 @@ func (e *layoutEngine) breakInlineLines(items []inlineItem, maxW float64) ([]lay
 					underline: it.underline, lineThrough: it.lineThrough, link: it.link,
 					w: w, h: it.lineHeight,
 				}
-				if err := addPiece(p, allowWrap); err != nil {
-					return nil, err
-				}
+				return addPiece(p, allowWrap)
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}
 
 	if len(cur.pieces) > 0 {
 		if err := flushLine(0); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return lines, nil
+	return nil
 }
 
-func tokenizeNormalText(text string, lastWasSpace *bool) []string {
-	var out []string
-	var cur strings.Builder
-	for _, r := range text {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' {
-			if cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
+func forEachNormalToken(text string, lastWasSpace *bool, visit func(string) error) error {
+	wordStart := -1
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' {
+			if wordStart >= 0 {
+				if err := visit(text[wordStart:i]); err != nil {
+					return err
+				}
+				wordStart = -1
 			}
 			if !*lastWasSpace {
-				out = append(out, " ")
 				*lastWasSpace = true
+				if err := visit(" "); err != nil {
+					return err
+				}
 			}
 		} else {
-			cur.WriteRune(r)
+			if wordStart < 0 {
+				wordStart = i
+			}
 			*lastWasSpace = false
 		}
 	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
+	if wordStart >= 0 {
+		return visit(text[wordStart:])
 	}
-	return out
+	return nil
 }
 
 func (e *layoutEngine) layoutInlineItems(items []inlineItem, style computedStyle, x, w float64, dryRun bool, totalHeightOut *float64) error {
-	lines, err := e.breakInlineLines(items, w)
-	if err != nil {
-		return err
-	}
 	totalH := 0.0
-	for _, ln := range lines {
+	err := e.emitInlineLines(items, w, func(ln layoutLine) error {
 		totalH += ln.height
 		if dryRun {
-			continue
+			return nil
 		}
 		if err := e.ensureSpace(ln.height); err != nil {
 			return err
@@ -1091,6 +1136,10 @@ func (e *layoutEngine) layoutInlineItems(items []inlineItem, style computedStyle
 			}
 		}
 		e.curY += ln.height
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if totalHeightOut != nil {
 		*totalHeightOut = totalH
@@ -1516,42 +1565,60 @@ func (e *layoutEngine) buildBackgroundImageOps(bg *cssBackground, boxX, boxY, bo
 	}
 	originX := boxX + resolvePos(bg.posX, boxW, tileW)
 	originY := boxY + resolvePos(bg.posY, boxH, tileH)
-
-	// Compute tile range in X and Y.
-	calcRange := func(origin, tileDim, boxStart, boxEnd float64, repeat bool) (int, int) {
-		if !repeat {
-			return 0, 0
-		}
-		first := int(math.Floor((boxStart - origin) / tileDim))
-		last := int(math.Ceil((boxEnd-origin)/tileDim)) - 1
-		if last < first {
-			return 0, -1
-		}
-		return first, last
-	}
-	minIX, maxIX := calcRange(originX, tileW, boxX, boxX+boxW, bg.repeat == bgRepeatBoth || bg.repeat == bgRepeatX)
-	minIY, maxIY := calcRange(originY, tileH, boxY, boxY+boxH, bg.repeat == bgRepeatBoth || bg.repeat == bgRepeatY)
-	if maxIX < minIX || maxIY < minIY {
+	if !pdfOperandsFinite(boxX, boxY, boxW, boxH, tileW, tileH, originX, originY) {
 		return nil, nil
 	}
-	countX := int64(maxIX) - int64(minIX) + 1
-	countY := int64(maxIY) - int64(minIY) + 1
-	if countX > maxTilesPerFragment || countY > maxTilesPerFragment || countX*countY > maxTilesPerFragment {
+
+	// Compute tile range in float64 BEFORE any integer conversion so extreme CSS lengths
+	// can never overflow signed int or pass a negative capacity to make.
+	calcAxis := func(origin, tileDim, boxStart, boxEnd float64, repeat bool) (float64, int, bool) {
+		if !repeat {
+			return 0, 1, true
+		}
+		firstF := math.Floor((boxStart - origin) / tileDim)
+		lastF := math.Ceil((boxEnd-origin)/tileDim) - 1
+		if math.IsNaN(firstF) || math.IsInf(firstF, 0) || math.IsNaN(lastF) || math.IsInf(lastF, 0) {
+			return 0, 0, false
+		}
+		if math.Abs(firstF) > 1e12 || math.Abs(lastF) > 1e12 {
+			return 0, 0, false
+		}
+		if lastF < firstF {
+			return 0, 0, false
+		}
+		spanF := lastF - firstF + 1
+		if math.IsNaN(spanF) || math.IsInf(spanF, 0) || spanF > float64(maxTilesPerFragment) {
+			return 0, 0, false
+		}
+		return firstF, int(spanF), true
+	}
+	startX, countX, okX := calcAxis(originX, tileW, boxX, boxX+boxW, bg.repeat == bgRepeatBoth || bg.repeat == bgRepeatX)
+	startY, countY, okY := calcAxis(originY, tileH, boxY, boxY+boxH, bg.repeat == bgRepeatBoth || bg.repeat == bgRepeatY)
+	if !okX || !okY || countX <= 0 || countY <= 0 {
+		return nil, nil
+	}
+	if countX > maxTilesPerFragment/countY {
 		// Skip oversized tile grid silently per threat model.
 		return nil, nil
 	}
-	totalTiles := int(countX * countY)
-	if e.bgTilesUsed+totalTiles > maxTilesPerDocument {
+	totalTiles := countX * countY
+	if totalTiles > maxTilesPerDocument-e.bgTilesUsed {
 		return nil, nil
 	}
 	e.bgTilesUsed += totalTiles
 
+	if err := e.chargeDrawOps(2); err != nil {
+		return nil, err
+	}
 	ops := make([]paintOp, 0, totalTiles+2)
 	ops = append(ops, paintOp{kind: paintClip, x: boxX, y: boxY, w: boxW, h: boxH})
-	for iy := minIY; iy <= maxIY; iy++ {
-		ty := originY + float64(iy)*tileH
-		for ix := minIX; ix <= maxIX; ix++ {
-			tx := originX + float64(ix)*tileW
+	for ry := 0; ry < countY; ry++ {
+		ty := originY + (startY+float64(ry))*tileH
+		for rx := 0; rx < countX; rx++ {
+			tx := originX + (startX+float64(rx))*tileW
+			if !pdfOperandsFinite(tx, ty) {
+				continue
+			}
 			if asset.kind == assetRaster {
 				if err := e.chargeDrawOps(1); err != nil {
 					return nil, err
@@ -1868,8 +1935,17 @@ func (e *layoutEngine) layoutTable(tableID int, tableStyle computedStyle, availX
 			e.curPage = rowStartPage
 			e.curY = rowStartY
 
-			// Paint cell background & borders behind cell content.
-			decIdx := e.reserveGroup()
+			// Paint cell background & borders behind cell content (only reserve a group when needed).
+			cellNeedsDec := cell.style.backgroundColor.isVisible() ||
+				(cell.style.background != nil && cell.style.background.image != nil) ||
+				(cell.style.borderTop.visible && cell.style.borderTop.width > 0) ||
+				(cell.style.borderRight.visible && cell.style.borderRight.width > 0) ||
+				(cell.style.borderBottom.visible && cell.style.borderBottom.width > 0) ||
+				(cell.style.borderLeft.visible && cell.style.borderLeft.width > 0)
+			decIdx := -1
+			if cellNeedsDec {
+				decIdx = e.reserveGroup()
+			}
 			e.curY = rowStartY + cell.style.borderTop.width + cell.style.padding.top
 			innerX := cx + cell.style.borderLeft.width + cell.style.padding.left
 			innerW := math.Max(1.0, cw-cell.style.borderLeft.width-cell.style.borderRight.width-cell.style.padding.left-cell.style.padding.right)
@@ -1883,32 +1959,34 @@ func (e *layoutEngine) layoutTable(tableID int, tableStyle computedStyle, availX
 				maxEndPage = e.curPage
 				maxEndY = cellEndY
 			}
-			actualH := rowH
-			if e.curPage == rowStartPage && cellEndY-rowStartY > actualH {
-				actualH = cellEndY - rowStartY
-			}
-			var decOps []paintOp
-			if cell.style.backgroundColor.isVisible() {
-				if err := e.chargeDrawOps(1); err != nil {
-					return err
+			if decIdx >= 0 {
+				actualH := rowH
+				if e.curPage == rowStartPage && cellEndY-rowStartY > actualH {
+					actualH = cellEndY - rowStartY
 				}
-				decOps = append(decOps, paintOp{kind: paintRect, x: cx, y: rowStartY, w: cw, h: actualH, color: cell.style.backgroundColor})
-			}
-			if cell.style.background != nil && cell.style.background.image != nil {
-				bgOps, err := e.buildBackgroundImageOps(cell.style.background, cx, rowStartY, cw, actualH)
+				var decOps []paintOp
+				if cell.style.backgroundColor.isVisible() {
+					if err := e.chargeDrawOps(1); err != nil {
+						return err
+					}
+					decOps = append(decOps, paintOp{kind: paintRect, x: cx, y: rowStartY, w: cw, h: actualH, color: cell.style.backgroundColor})
+				}
+				if cell.style.background != nil && cell.style.background.image != nil {
+					bgOps, err := e.buildBackgroundImageOps(cell.style.background, cx, rowStartY, cw, actualH)
+					if err != nil {
+						return err
+					}
+					decOps = append(decOps, bgOps...)
+				}
+				bOps, err := e.buildBorderOps(cx, rowStartY, cw, actualH, cell.style)
 				if err != nil {
 					return err
 				}
-				decOps = append(decOps, bgOps...)
-			}
-			bOps, err := e.buildBorderOps(cx, rowStartY, cw, actualH, cell.style)
-			if err != nil {
-				return err
-			}
-			decOps = append(decOps, bOps...)
-			if len(decOps) > 0 {
-				e.pages[rowStartPage].ops[decIdx].group = decOps
-				e.pageHasContent = true
+				decOps = append(decOps, bOps...)
+				if len(decOps) > 0 {
+					e.pages[rowStartPage].ops[decIdx].group = decOps
+					e.pageHasContent = true
+				}
 			}
 		}
 

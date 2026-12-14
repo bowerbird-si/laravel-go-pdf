@@ -8,4 +8,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ### Added
 
-- The package scaffold.
+- Independent pure-Go HTML5, CSS 2.1, CSS Paged Media, PNG/JPEG, SVG 1.1, and TrueType to ISO 32000-1 PDF 1.7 engine (`github.com/bowerbird-si/laravel-go-pdf`) with zero cgo and only `golang.org/x/net` and `golang.org/x/text` (BSD-3-Clause) beyond the Go standard library.
+- Paper geometry matching ISO 216/269/217, North American, envelope, and custom `[x1, y1, x2, y2]` sizes, CSS `@page` rules (`:first`, `:left`, `:right`), six page-margin boxes with `counter(page)` and `counter(pages)`, repeating table `<thead>` headers, inline and external `<svg>`, CSS `background-image: url(...)` / `background` shorthand, TrueType Type0/CIDFontType2 embedding with `/ToUnicode` CMaps, and opt-in heading bookmarks (`SetOutline(true)`).
+- Laravel for Go v0.3.0 adapter (`github.com/bowerbird-si/laravel-go-pdf/laravelpdf`) with `Package` registration, eager `PDF_*` environment and `Config` validation, concurrent-safe `Factory`, `view.Render` integration, `storage.Disk` saving, and RFC 6266 / RFC 8187 `*web.Response` `Download` and `Stream` helpers.
+- Fail-closed security controls: default-deny empty `Chroot` with `os.OpenRoot` handle-relative regular-file opens, offline built-in resolvers that never perform DNS or HTTP(S) I/O, `ValidateRemoteURLWithAddressesContext` / `IsPublicIP` SSRF validation for custom resolvers, strict OS/2 `fsType` font permission checks, header-injection-safe filename validation, explicit `ErrUnsupported` for `SetEncryption` and `enable_php`, and comprehensive `ResourceLimits` quotas across HTML, CSS, SVG, images, fonts, tiling, pagination, and output size.
+- Conformance suite verifying all 119 shared PHP fixtures from `barryvdh/laravel-dompdf` v3.1.2 (38 abilities: 27 covered, 11 deliberately diverged, 0 planned), four Go fuzz targets, and full user documentation under `docs/`.

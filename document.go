@@ -3,8 +3,10 @@ package pdf
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -94,7 +96,7 @@ func (d *Document) LoadHTML(html string) *Document {
 //
 // PHP equivalent: Pdf::loadHTML($str, $encoding).
 func (d *Document) LoadHTMLBytes(data []byte, encoding string) error {
-	decoded, err := decodeHTMLBytes(data, encoding)
+	decoded, err := decodeHTMLBytes(data, encoding, d.options.Limits.MaxHTMLBytes)
 	if err != nil {
 		return err
 	}
@@ -128,9 +130,17 @@ func (d *Document) LoadFile(reference string) error {
 	}
 	d.LoadHTML(string(res.Bytes))
 	if !d.hasExplicitBase && res.ResolvedPath != "" {
-		dir := filepath.Dir(res.ResolvedPath)
-		if dir != "." {
-			d.base.Path = dir
+		if u, err := url.Parse(res.ResolvedPath); err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Host != "" {
+			if dirURL, err := u.Parse("."); err == nil {
+				d.base.Protocol = strings.ToLower(u.Scheme) + "://"
+				d.base.Host = u.Host
+				d.base.Path = dirURL.Path
+			}
+		} else {
+			dir := filepath.Dir(res.ResolvedPath)
+			if dir != "." {
+				d.base.Path = dir
+			}
 		}
 	}
 	return nil
@@ -343,17 +353,26 @@ func (d *Document) AddInfo(key, value string) error {
 	return nil
 }
 
-// AddInfoMap merges multiple PDF Info fields.
+// AddInfoMap merges multiple PDF Info fields atomically.
+// If any key is unsupported, existing metadata and caches are left unchanged.
 //
 // PHP equivalent: Pdf::addInfo($array).
 func (d *Document) AddInfoMap(fields map[string]string) error {
-	if err := d.info.MergeMap(fields); err != nil {
+	nextInfo := d.info
+	if err := nextInfo.MergeMap(fields); err != nil {
 		return err
 	}
+	var nextEff *DocumentInfo
 	if d.effectiveInfo != nil {
-		if err := d.effectiveInfo.MergeMap(fields); err != nil {
+		effCopy := *d.effectiveInfo
+		if err := effCopy.MergeMap(fields); err != nil {
 			return err
 		}
+		nextEff = &effCopy
+	}
+	d.info = nextInfo
+	if nextEff != nil {
+		d.effectiveInfo = nextEff
 	}
 	d.hasCachedOutput = false
 	d.cachedOutput = nil
@@ -411,9 +430,11 @@ func (d *Document) Render() error {
 
 	fonts := newFontRegistry()
 	for _, reg := range d.options.RegisteredFonts {
-		fonts.registerFace(reg, &diagnostics)
+		if err := fonts.registerFaceWithBudget(reg, budget, &diagnostics); err != nil {
+			return err
+		}
 	}
-	if err := d.fontDirCache.registerFonts(&d.options, fonts, &diagnostics); err != nil {
+	if err := d.fontDirCache.registerFonts(&d.options, fonts, budget, &diagnostics); err != nil {
 		return err
 	}
 	for _, ff := range ss.fontFaces {
@@ -434,7 +455,9 @@ func (d *Document) Render() error {
 		if err := budget.checkAssetSize(len(res.Bytes)); err != nil {
 			return err
 		}
-		fonts.registerRaw(ff.family, ff.bold, ff.italic, res.Bytes, &diagnostics)
+		if err := fonts.registerRawWithBudget(ff.family, ff.bold, ff.italic, res.Bytes, budget, &diagnostics); err != nil {
+			return err
+		}
 	}
 
 	apiRect := d.EffectivePaperRect()

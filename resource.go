@@ -34,15 +34,41 @@ type ResourceResolver interface {
 	Resolve(reference string, base BaseContext, options *EngineOptions) (ResolvedResource, error)
 }
 
-// resourceBudget tracks per-document resource quotas (requests and decoded image memory).
+// resourceBudget tracks per-document resource quotas (requests, decoded image memory,
+// and aggregate retained compressed/font asset bytes).
 type resourceBudget struct {
-	limits                ResourceLimits
-	requestsUsed          int
-	decodedImageBytesUsed int64
+	limits                 ResourceLimits
+	requestsUsed           int
+	decodedImageBytesUsed  int64
+	retainedAssetBytesUsed int64
 }
 
 func newResourceBudget(limits ResourceLimits) *resourceBudget {
 	return &resourceBudget{limits: limits}
+}
+
+func (b *resourceBudget) maxRetainedAssetBytes() int64 {
+	m := int64(b.limits.MaxOutputBytes)
+	if int64(b.limits.MaxDecodedImageBytes) > m {
+		m = int64(b.limits.MaxDecodedImageBytes)
+	}
+	if m < 0 {
+		return 0
+	}
+	return m
+}
+
+func (b *resourceBudget) chargeRetainedAsset(size int) error {
+	if size <= 0 {
+		return nil
+	}
+	maxBytes := b.maxRetainedAssetBytes()
+	n := int64(size)
+	if n > maxBytes-b.retainedAssetBytesUsed {
+		return newError(ErrLimitExceeded, fmt.Sprintf("aggregate retained asset memory (%d bytes) exceeds limit of %d bytes", b.retainedAssetBytesUsed+n, maxBytes))
+	}
+	b.retainedAssetBytesUsed += n
+	return nil
 }
 
 func (b *resourceBudget) chargeRequest() error {
@@ -106,7 +132,7 @@ func (LocalResourceResolver) Resolve(reference string, base BaseContext, options
 	if scheme, ok := extractScheme(trimmed); ok {
 		switch scheme {
 		case "http", "https":
-			if _, err := ValidateRemoteURL(trimmed, options); err != nil {
+			if _, _, _, err := validateRemoteURLSyntax(trimmed, options); err != nil {
 				return ResolvedResource{}, err
 			}
 			return ResolvedResource{}, newError(ErrResourceDenied, fmt.Sprintf("no remote HTTP fetcher configured for allowed URL %q", trimmed))
@@ -132,7 +158,7 @@ func (LocalResourceResolver) Resolve(reference string, base BaseContext, options
 			combined := base.Protocol + base.Host + basePath
 			if baseURL, err := url.Parse(combined); err == nil {
 				if joined, err := baseURL.Parse(trimmed); err == nil {
-					if _, err := ValidateRemoteURL(joined.String(), options); err != nil {
+					if _, _, _, err := validateRemoteURLSyntax(joined.String(), options); err != nil {
 						return ResolvedResource{}, err
 					}
 					return ResolvedResource{}, newError(ErrResourceDenied, fmt.Sprintf("no remote HTTP fetcher configured for allowed URL %q", joined.String()))
@@ -186,7 +212,7 @@ func (m *MemoryResourceResolver) Resolve(reference string, base BaseContext, opt
 		return DecodeDataURI(trimmed, options.Limits.MaxAssetBytes)
 	}
 	if scheme, ok := extractScheme(trimmed); ok && (scheme == "http" || scheme == "https") {
-		if _, err := ValidateRemoteURL(trimmed, options); err != nil {
+		if _, _, _, err := validateRemoteURLSyntax(trimmed, options); err != nil {
 			return ResolvedResource{}, err
 		}
 		return ResolvedResource{}, newError(ErrResourceDenied, fmt.Sprintf("no remote HTTP fetcher configured for %q", trimmed))
@@ -466,61 +492,29 @@ func ValidateRemoteURL(rawURL string, options *EngineOptions) (*url.URL, error) 
 // preserving the original hostname for the HTTP Host header and TLS SNI, never
 // letting an HTTP client resolve DNS a second time. Revalidate every redirect
 // and enforce time and byte limits.
+//
+// To bound DNS lookup with a deadline or cancellation signal, use
+// [ValidateRemoteURLWithAddressesContext].
 func ValidateRemoteURLWithAddresses(rawURL string, options *EngineOptions) (*url.URL, []netip.AddrPort, error) {
-	if options == nil || !options.EnableRemote {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("remote resource fetching is disabled for %q", rawURL))
-	}
-	if len(options.AllowedRemoteHosts) == 0 {
-		return nil, nil, newError(ErrResourceDenied, "remote fetching requires a non-empty allowed_remote_hosts allowlist")
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("invalid remote URL %q: %v", rawURL, err))
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("disallowed remote scheme %q", parsed.Scheme))
-	}
-	if parsed.User != nil {
-		return nil, nil, newError(ErrResourceDenied, "remote URLs with embedded credentials are not allowed")
-	}
-	host := parsed.Hostname()
-	if host == "" {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("remote URL %q has no host", rawURL))
-	}
-	hostLower := strings.ToLower(host)
-	allowed := false
-	for _, entry := range options.AllowedRemoteHosts {
-		trimmed := strings.ToLower(strings.TrimSpace(entry))
-		if trimmed != "" && trimmed == hostLower {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("host %q is not in allowed_remote_hosts", host))
-	}
+	return ValidateRemoteURLWithAddressesContext(context.Background(), rawURL, options)
+}
 
-	port := uint16(80)
-	if scheme == "https" {
-		port = 443
+// ValidateRemoteURLWithAddressesContext validates rawURL using ctx for DNS resolution
+// and returns the checked public IP:port endpoints for a custom [ResourceResolver].
+func ValidateRemoteURLWithAddressesContext(ctx context.Context, rawURL string, options *EngineOptions) (*url.URL, []netip.AddrPort, error) {
+	parsed, host, port, err := validateRemoteURLSyntax(rawURL, options)
+	if err != nil {
+		return nil, nil, err
 	}
-	if rawPort := parsed.Port(); rawPort != "" {
-		p, err := strconv.ParseUint(rawPort, 10, 16)
-		if err != nil {
-			return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("invalid remote port %q", rawPort))
-		}
-		port = uint16(p)
-	}
-	if port != 80 && port != 443 {
-		return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("remote port %d is not allowed (only 80 and 443)", port))
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	var ips []netip.Addr
 	if literalIP, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{literalIP}
 	} else {
-		resolved, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
+		resolved, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
 			return nil, nil, newError(ErrResourceDenied, fmt.Sprintf("remote host %q could not be resolved", host))
 		}
@@ -539,13 +533,67 @@ func ValidateRemoteURLWithAddresses(rawURL string, options *EngineOptions) (*url
 	return parsed, validated, nil
 }
 
+// validateRemoteURLSyntax checks remote policy, scheme, credentials, host allowlist,
+// and port without performing DNS or network I/O.
+func validateRemoteURLSyntax(rawURL string, options *EngineOptions) (*url.URL, string, uint16, error) {
+	if options == nil || !options.EnableRemote {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("remote resource fetching is disabled for %q", rawURL))
+	}
+	if len(options.AllowedRemoteHosts) == 0 {
+		return nil, "", 0, newError(ErrResourceDenied, "remote fetching requires a non-empty allowed_remote_hosts allowlist")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("invalid remote URL %q: %v", rawURL, err))
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("disallowed remote scheme %q", parsed.Scheme))
+	}
+	if parsed.User != nil {
+		return nil, "", 0, newError(ErrResourceDenied, "remote URLs with embedded credentials are not allowed")
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("remote URL %q has no host", rawURL))
+	}
+	hostLower := strings.ToLower(host)
+	allowed := false
+	for _, entry := range options.AllowedRemoteHosts {
+		trimmed := strings.ToLower(strings.TrimSpace(entry))
+		if trimmed != "" && trimmed == hostLower {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("host %q is not in allowed_remote_hosts", host))
+	}
+
+	port := uint16(80)
+	if scheme == "https" {
+		port = 443
+	}
+	if rawPort := parsed.Port(); rawPort != "" {
+		p, err := strconv.ParseUint(rawPort, 10, 16)
+		if err != nil {
+			return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("invalid remote port %q", rawPort))
+		}
+		port = uint16(p)
+	}
+	if port != 80 && port != 443 {
+		return nil, "", 0, newError(ErrResourceDenied, fmt.Sprintf("remote port %d is not allowed (only 80 and 443)", port))
+	}
+	return parsed, host, port, nil
+}
+
 // IsPublicIP reports whether ip is a globally routable unicast IP address.
 //
 // Excludes loopback, private RFC 1918 / ULA, CGNAT, link-local / cloud metadata,
-// multicast, documentation, benchmarking, reserved ranges, and IPv4-mapped IPv6
-// addresses (::ffff:0:0/96).
+// multicast, documentation, benchmarking, reserved ranges, IPv6 zone IDs, and
+// IPv4-mapped IPv6 addresses (::ffff:0:0/96).
 func IsPublicIP(ip netip.Addr) bool {
-	if !ip.IsValid() {
+	if !ip.IsValid() || ip.Zone() != "" {
 		return false
 	}
 	if ip.Is4() {

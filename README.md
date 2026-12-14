@@ -54,7 +54,7 @@ Follows [barryvdh/laravel-dompdf](https://github.com/barryvdh/laravel-dompdf) 3.
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| full | 38 | 30 | 8 | 0 | 119 | 2026-12-14 |
+| full | 38 | 27 | 11 | 0 | 119 | 2026-12-14 |
 
 Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/laravel-go-pdf/blob/main/parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
@@ -85,7 +85,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-pdf/blob/main/docs/in
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-22 tests · 119 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+25 tests · 119 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

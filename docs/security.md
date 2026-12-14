@@ -36,9 +36,9 @@ For static application assets that do not need filesystem access at all, attach 
 
 ## Remote assets and SSRF protection
 
-The built-in `pdf.LocalResourceResolver` and `pdf.MemoryResourceResolver` are **offline by default** and never open outbound HTTP(S) connections. Setting `EnableRemote = true` or configuring `HTTPContext` alone does not perform network requests; the built-in resolver validates the URL and then returns `pdf.ErrResourceDenied`.
+The built-in `pdf.LocalResourceResolver` and `pdf.MemoryResourceResolver` are **offline by default** and never open outbound HTTP(S) connections or perform DNS lookups. Setting `EnableRemote = true` or configuring `HTTPContext` alone does not perform network requests; the built-in resolvers validate policy syntax and return `pdf.ErrResourceDenied`.
 
-To allow controlled remote asset fetching, implement `pdf.ResourceResolver` and validate every URL with `pdf.ValidateRemoteURLWithAddresses`:
+To allow controlled remote asset fetching, implement `pdf.ResourceResolver` and validate every URL with `pdf.ValidateRemoteURLWithAddressesContext` (or `pdf.ValidateRemoteURLWithAddresses`):
 
 ```go
 type AllowlistedHTTPResolver struct{}

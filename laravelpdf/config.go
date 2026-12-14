@@ -85,10 +85,14 @@ type Config struct {
 	// EnableOutline enables opt-in heading-based PDF bookmarks (PDF_ENABLE_OUTLINE, default false).
 	EnableOutline bool
 
-	// Limits overrides the default resource quotas when non-zero.
+	// Limits overrides the default resource quotas. Any zero-valued field inherits
+	// its default from [pdf.DefaultResourceLimits]; negative values fail validation
+	// with [pdf.ErrInvalidConfig].
 	Limits pdf.ResourceLimits
 
 	// Resolver optionally replaces the default offline LocalResourceResolver for minted documents.
+	// Because one [Factory] shares Resolver across every minted [*Pdf] document, custom
+	// resolvers supplied here must be safe for concurrent calls from multiple goroutines.
 	Resolver pdf.ResourceResolver
 }
 
@@ -160,8 +164,9 @@ func (c Config) ToEngineOptions() (pdf.EngineOptions, error) {
 	opts.FontDirs = slices.Clone(c.FontDirs)
 	opts.EnableOutline = c.EnableOutline
 	opts.ShowWarnings = c.ShowWarnings
-	if c.Limits != (pdf.ResourceLimits{}) {
-		opts.Limits = c.Limits
+	opts.Limits = c.Limits.WithDefaults()
+	if err := opts.Validate(); err != nil {
+		return pdf.EngineOptions{}, err
 	}
 	return opts, nil
 }

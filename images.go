@@ -76,10 +76,16 @@ func decodeRasterImage(raw []byte, budget *resourceBudget) (decodedImage, error)
 	if isJPEG {
 		switch cfg.ColorModel {
 		case color.GrayModel:
+			if err := budget.chargeRetainedAsset(len(raw)); err != nil {
+				return decodedImage{}, err
+			}
 			cp := make([]byte, len(raw))
 			copy(cp, raw)
 			return decodedImage{width: cfg.Width, height: cfg.Height, kind: imageKindJPEGGray, data: cp}, nil
 		case color.YCbCrModel:
+			if err := budget.chargeRetainedAsset(len(raw)); err != nil {
+				return decodedImage{}, err
+			}
 			cp := make([]byte, len(raw))
 			copy(cp, raw)
 			return decodedImage{width: cfg.Width, height: cfg.Height, kind: imageKindJPEGRGB, data: cp}, nil

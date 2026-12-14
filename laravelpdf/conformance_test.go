@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -224,9 +225,14 @@ func TestConformanceAdapterAll19Cases(t *testing.T) {
 
 		case "load-raw":
 			p := laravelpdf.LoadHTML(c.Input["html"].(string))
-			data, err := p.Output()
+			data, err := p.OutputWithOptions(pdf.OutputOptions{Compress: false})
 			if err != nil || !bytes.HasPrefix(data, []byte("%PDF-1.7")) {
 				t.Fatalf("case %s: output failed: %v", c.ID, err)
+			}
+			for _, probe := range c.Input["text_probes"].([]any) {
+				if !bytes.Contains(data, []byte(probe.(string))) {
+					t.Errorf("case %s: rendered PDF missing probe %q", c.ID, probe.(string))
+				}
 			}
 
 		case "load-from-file":
@@ -240,9 +246,14 @@ func TestConformanceAdapterAll19Cases(t *testing.T) {
 			if err != nil {
 				t.Fatalf("case %s: LoadFile failed: %v", c.ID, err)
 			}
-			data, err := p.Output()
+			data, err := p.OutputWithOptions(pdf.OutputOptions{Compress: false})
 			if err != nil || !bytes.HasPrefix(data, []byte("%PDF-1.7")) {
 				t.Fatalf("case %s: Output failed: %v", c.ID, err)
+			}
+			for _, probe := range c.Input["text_probes"].([]any) {
+				if !bytes.Contains(data, []byte(probe.(string))) {
+					t.Errorf("case %s: rendered PDF missing probe %q", c.ID, probe.(string))
+				}
 			}
 
 		case "load-file-default-protocol":
@@ -257,8 +268,18 @@ func TestConformanceAdapterAll19Cases(t *testing.T) {
 			if err != nil {
 				t.Fatalf("case %s: plain confined path should succeed, got %v", c.ID, err)
 			}
-			if _, err := p.Output(); err != nil {
+			data, err := p.OutputWithOptions(pdf.OutputOptions{Compress: false})
+			if err != nil {
 				t.Fatalf("case %s: Output failed: %v", c.ID, err)
+			}
+			if !bytes.Contains(data, []byte("Plain file")) && !bytes.Contains(data, []byte("Local")) {
+				if rawProbes, ok := c.Input["text_probes"].([]any); ok {
+					for _, probe := range rawProbes {
+						if !bytes.Contains(data, []byte(probe.(string))) {
+							t.Errorf("case %s: rendered PDF missing probe %q", c.ID, probe.(string))
+						}
+					}
+				}
 			}
 
 		case "load-from-view":
@@ -322,6 +343,32 @@ func TestConformanceAdapterAll19Cases(t *testing.T) {
 			name, _ := opts.DefaultPaperSize.Name()
 			if opts.DPI != c.PHP["dpi"].(float64) || opts.DefaultFont != c.PHP["font"].(string) || name != c.PHP["default_paper"].(string) {
 				t.Errorf("case %s: options mismatch: dpi=%v font=%q paper=%q", c.ID, opts.DPI, opts.DefaultFont, name)
+			}
+			if c.ID == "options-merge-config" {
+				// Also verify merging preserves non-default application config settings.
+				customCfg := laravelpdf.DefaultConfig()
+				customCfg.DefaultPaperSize = "legal"
+				customCfg.DPI = 120
+				customDoc, err := laravelpdf.TryNewPdfWithConfig(customCfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := customDoc.SetOptions(map[string]any{"default_font": "sans-serif"}, true); err != nil {
+					t.Fatal(err)
+				}
+				got := customDoc.Options()
+				gotPaper, _ := got.DefaultPaperSize.Name()
+				if got.DPI != 120 || gotPaper != "legal" || got.DefaultFont != "sans-serif" {
+					t.Errorf("merge_defaults=true failed to keep non-default app config: dpi=%v paper=%q font=%q", got.DPI, gotPaper, got.DefaultFont)
+				}
+				if err := customDoc.SetOptions(map[string]any{"default_font": "monospace"}, false); err != nil {
+					t.Fatal(err)
+				}
+				reset := customDoc.Options()
+				resetPaper, _ := reset.DefaultPaperSize.Name()
+				if reset.DPI != 96 || resetPaper != "letter" || reset.DefaultFont != "monospace" {
+					t.Errorf("merge_defaults=false failed to reset to core defaults: dpi=%v paper=%q font=%q", reset.DPI, resetPaper, reset.DefaultFont)
+				}
 			}
 
 		case "info-caller-fields":
@@ -478,5 +525,86 @@ func TestServiceProviderBootViewsRoutesAndInvalidConfig(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected invalid PDF_DPI to fail application boot")
+	}
+}
+
+func TestPartialLimitsConfigNegativeLimitValidationAndConcurrentFactory(t *testing.T) {
+	// 1. Partial Config.Limits override inherits defaults for zero-valued fields.
+	cfg := laravelpdf.DefaultConfig()
+	cfg.Limits = pdf.ResourceLimits{MaxPages: 2}
+	doc, err := laravelpdf.TryNewPdfWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("partial limits should inherit defaults, got %v", err)
+	}
+	doc.ReplaceHTML("<p>Fits on one page</p>")
+	if out, err := doc.Output(); err != nil || !bytes.HasPrefix(out, []byte("%PDF-1.7")) {
+		t.Fatalf("expected render to succeed with partial limits, got err=%v", err)
+	}
+	doc.ReplaceHTML("<p>1</p><p style='page-break-before:always'>2</p><p style='page-break-before:always'>3</p>")
+	if _, err := doc.Output(); !errors.Is(err, pdf.ErrLimitExceeded) {
+		t.Fatalf("expected MaxPages=2 override to reject 3-page doc, got %v", err)
+	}
+
+	// 2. Negative resource limits fail validation and application boot with ErrInvalidConfig.
+	badCfg := laravelpdf.DefaultConfig()
+	badCfg.Limits.MaxPages = -5
+	if err := badCfg.Validate(); !errors.Is(err, pdf.ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for negative limit, got %v", err)
+	}
+	_, err = laravel.New(laravel.Options{
+		Packages: []laravel.Package{laravelpdf.New(func(c *laravelpdf.Config) {
+			c.Limits.MaxHTMLBytes = -1
+		})},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Env: config.NewEnv(map[string]string{
+			"APP_ENV":          "testing",
+			"APP_KEY":          "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+			"APP_URL":          "https://example.com",
+			"SESSION_DRIVER":   "memory",
+			"CACHE_STORE":      "memory",
+			"QUEUE_CONNECTION": "sync",
+		}),
+	})
+	if !errors.Is(err, pdf.ErrInvalidConfig) {
+		t.Fatalf("expected boot failure wrapping ErrInvalidConfig, got %v", err)
+	}
+
+	// 3. Concurrent Factory usage with shared MemoryResourceResolver is race-free.
+	mem := pdf.NewMemoryResourceResolver()
+	mem.Insert("theme.css", []byte("p { color: #123456; }"))
+	sharedCfg := laravelpdf.DefaultConfig()
+	sharedCfg.Resolver = mem
+	sharedCfg.Chroot = []string{"/nonexistent-a"}
+	factory := laravelpdf.NewFactory(sharedCfg)
+	// Mutating caller slice after NewFactory must not affect factory config.
+	sharedCfg.Chroot[0] = "/mutated"
+	if got := factory.Config().Chroot[0]; got != "/nonexistent-a" {
+		t.Fatalf("factory config aliased caller slice: got %q", got)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			d := factory.LoadHTML(fmt.Sprintf(`<link rel="stylesheet" href="theme.css"><p>Worker %d</p>`, id))
+			if id%2 == 0 {
+				d.SetPaperNamed("letter", pdf.OrientationLandscape)
+			}
+			out, err := d.OutputWithOptions(pdf.OutputOptions{Compress: false})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if !bytes.Contains(out, []byte(fmt.Sprintf("Worker %d", id))) {
+				errCh <- fmt.Errorf("worker %d output missing its text", id)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent factory error: %v", err)
 	}
 }
