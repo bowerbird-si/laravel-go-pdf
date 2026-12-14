@@ -11,243 +11,414 @@ porting = "independent"  # underlying engine is LGPL; independent implementation
 url = "https://github.com/barryvdh/laravel-dompdf"
 
 [fixtures]
-# The fixtures come from their owner, another port of the same package. `scripts/kit parity sync`
+# The fixtures come from their owner, bowerbird-si/laravel-rust-pdf. `scripts/kit parity sync`
 # copies them into `path` and copies the owner's count here; the owner's ability ids are shared.
 count = 119
 source = "github.com/bowerbird-si/laravel-rust-pdf@11d98b617b289c029316be3b22415ddd530dd3dd:conformance/fixtures"
 path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-14
-
-# The ability rows come from the owner: `scripts/kit parity sync` adds them as planned rows. Set each
-# row's status and tests for this port; the ids stay the owner's.
 
 [[ability]]
 id = "facade"
 upstream = "Facade and service-provider binding, registration and fresh per-call document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#facade-fresh-document",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+    "laravelpdf/conformance_test.go::TestServiceProviderBootViewsRoutesAndInvalidConfig",
+]
 
 [[ability]]
 id = "load-html"
 upstream = "Pdf::loadHTML — HTML string and encoding"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#load-raw",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+    "security_test.go::TestUnsupportedFeaturesAndLifecycle",
+]
 
 [[ability]]
 id = "load-file"
 upstream = "Pdf::loadFile — HTML path or permitted URL"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#load-from-file",
+    "testdata/conformance/adapter.json#load-file-default-protocol",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "load-view"
 upstream = "Pdf::loadView — render a Laravel view with view data"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#load-from-view",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+    "laravelpdf/conformance_test.go::TestServiceProviderBootViewsRoutesAndInvalidConfig",
+]
 
 [[ability]]
 id = "base-context"
 upstream = "setBaseHost, setBasePath, setProtocol and setHttpContext, and corresponding getters"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#base-settings",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "paper"
 upstream = "setPaper, getPaperSize and getPaperOrientation — named paper, custom rectangle and orientation"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/paper.json#paper-a4",
+    "testdata/conformance/paper.json#paper-a4-landscape",
+    "testdata/conformance/paper.json#paper-custom-origin",
+    "conformance_core_test.go::TestConformancePaperAll66Cases",
+    "security_test.go::TestCustomNonZeroOriginLandscapeRotatesAroundOrigin",
+]
 
 [[ability]]
 id = "option-patch"
 upstream = "setOption and getOptions — update selected options"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#options-patch",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "option-replace"
 upstream = "setOptions — replace options or merge with app defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#options-replace",
+    "testdata/conformance/adapter.json#options-merge-config",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "warnings"
 upstream = "setWarnings — escalate renderer warnings to an error"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "testdata/conformance/adapter.json#warnings-off",
+    "testdata/conformance/adapter.json#warnings-on",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "metadata"
 upstream = "addInfo and HTML document metadata — PDF Info fields"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#info-caller-fields",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+    "security_test.go::TestHTMLMetadataAndPostRenderOverridePrecedence",
+]
 
 [[ability]]
 id = "encryption"
 upstream = "setEncryption — PDF passwords and permissions"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Deferred beyond v0.1 per design/SPEC.md; SetEncryption returns ErrUnsupported instead of emitting an unencrypted document."
+tests = [
+    "security_test.go::TestUnsupportedFeaturesAndLifecycle",
+    "laravelpdf/cookbook_test.go::TestCookbookConfinedAssetsStrictWarningsAndLimits",
+]
 
 [[ability]]
 id = "render"
 upstream = "render — explicitly lay out and render the loaded document"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "security_test.go::TestHTMLMetadataAndPostRenderOverridePrecedence",
+    "security_test.go::TestUnsupportedFeaturesAndLifecycle",
+]
 
 [[ability]]
 id = "output"
 upstream = "output — raw PDF bytes with optional compression"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#output-uncompressed",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "save"
 upstream = "save — file or Laravel storage disk"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#save-local",
+    "testdata/conformance/adapter.json#save-explicit-disk",
+    "testdata/conformance/adapter.json#save-default-disk",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "download"
 upstream = "download — HTTP attachment response"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/response.json#download-default",
+    "testdata/conformance/response.json#download-ascii-spaces",
+    "testdata/conformance/response.json#download-unicode",
+    "laravelpdf/conformance_test.go::TestConformanceResponseAll11Cases",
+]
 
 [[ability]]
 id = "stream"
 upstream = "stream — HTTP inline response"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/response.json#stream-default",
+    "testdata/conformance/response.json#stream-ascii-spaces",
+    "testdata/conformance/response.json#stream-unicode",
+    "laravelpdf/conformance_test.go::TestConformanceResponseAll11Cases",
+]
 
 [[ability]]
 id = "filename-safety"
 upstream = "download and stream — safe ASCII fallback and UTF-8 disposition"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/response.json#download-percent",
+    "testdata/conformance/response.json#download-quoted",
+    "testdata/conformance/response.json#download-forward-slash",
+    "testdata/conformance/response.json#download-backslash",
+    "testdata/conformance/response.json#download-line-break",
+    "conformance_core_test.go::TestConformanceFilenameSafetyAll11Cases",
+    "laravelpdf/conformance_test.go::TestConformanceResponseAll11Cases",
+    "security_test.go::TestFilenameDotCollapseFallback",
+]
 
 [[ability]]
 id = "config"
 upstream = "Published config, default options and public path"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#published-config",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+    "laravelpdf/conformance_test.go::TestServiceProviderBootViewsRoutesAndInvalidConfig",
+]
 
 [[ability]]
 id = "legacy-config-defines"
 upstream = "Legacy DOMPDF_* PHP defines"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Go reads typed laravelpdf.Config and PDF_* environment settings. It does not interpret legacy PHP constants or defines maps."
 
 [[ability]]
 id = "font-subsetting"
 upstream = "enable_font_subsetting"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The option is accepted for compatibility but is a no-op. Embeddable TrueType fonts are included in full."
 
 [[ability]]
 id = "chroot"
 upstream = "Local resource confinement"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/adapter.json#file-outside-chroot",
+    "security_test.go::TestChrootBlocksTraversalPrefixCollisionSymlinksAndEmpty",
+    "laravelpdf/conformance_test.go::TestConformanceAdapterAll19Cases",
+]
 
 [[ability]]
 id = "remote-policy"
 upstream = "Remote HTTP(S) fetch opt-in and host allowlist"
-status = "planned"
+status = "diverged"
 core = true
+reason = "The built-in resolver never fetches HTTP(S). Opt-in validates scheme, host, port and public addresses, but permitted fetches need a custom ResourceResolver that pins checked addresses and enforces redirect, timeout and byte limits."
+tests = [
+    "testdata/conformance/adapter.json#remote-disabled",
+    "security_test.go::TestRemotePolicyEnforcesOptInAllowlistPortsAndPublicIPs",
+]
 
 [[ability]]
 id = "html-flow"
 upstream = "HTML5 document parsing and CSS block and inline layout"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#headings-and-inline",
+    "testdata/conformance/html.json#html5-recovery",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "lists"
 upstream = "Ordered, unordered and nested lists"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#nested-list",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "tables"
 upstream = "Table layout and repeated headers on following pages"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#table-header-repeats",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "unicode-fonts"
 upstream = "UTF-8 extraction, font faces, embedding and fallback"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#utf8-accents",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+    "security_test.go::TestResourceLimitsAndFailClosedFontOS2",
+]
 
 [[ability]]
 id = "pagination"
 upstream = "Page breaks and keep-together behaviour"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#explicit-breaks",
+    "testdata/conformance/html.json#avoid-break",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "page-css"
 upstream = "Page size and margins from @page"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#page-margin-box",
+    "testdata/conformance/html.json#page-css-overrides-api",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "page-counters"
 upstream = "Page numbering and generated page-margin content (standards extension)"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "testdata/conformance/html.json#page-margin-counter",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+    "laravelpdf/cookbook_test.go::TestCookbookInvoiceWithPageNumbersAndMetadata",
+]
 
 [[ability]]
 id = "images"
 upstream = "PNG/JPEG files and data URIs"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#raster-images",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "background-images"
 upstream = "Single CSS background-image URL, shorthand, repeat, position, size, and clipping"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "testdata/conformance/background.json#background-issue-9",
+    "testdata/conformance/background.json#background-shorthand",
+    "testdata/conformance/background.json#background-blocked-remote",
+    "conformance_core_test.go::TestConformanceBackgroundImagesAll9Cases",
+    "laravelpdf/cookbook_test.go::TestCookbookBackgroundImageBannerAndMemoryResolver",
+]
 
 [[ability]]
 id = "background-tile-quota"
 upstream = "Repeating CSS background images on large boxes"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Go skips degenerate tiles and grids above fixed per-fragment and per-document limits to bound PDF size and rendering work."
+tests = [
+    "security_test.go::TestResourceLimitsAndFailClosedFontOS2",
+]
 
 [[ability]]
 id = "svg"
 upstream = "SVG image resources and basic inline SVG (standards extension)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#inline-svg",
+    "testdata/conformance/html.json#svg-image",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "links"
 upstream = "Internal destinations and external URI annotations"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+    "testdata/conformance/html.json#link-destinations",
+    "conformance_core_test.go::TestConformanceHTMLAll14Cases",
+]
 
 [[ability]]
 id = "outline"
 upstream = "Heading-based PDF outline (port extension)"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+    "security_test.go::TestHeadingOutlinesOptInExtension",
+]
 
 [[ability]]
 id = "engine-access"
 upstream = "getDomPDF and backend-specific forwarded calls and getters"
-status = "planned"
+status = "diverged"
 core = false
+reason = "PHP-specific DOM, canvas, layout-tree, and callback escape hatches are not part of the Go API per design/SPEC.md."
 
 [[ability]]
 id = "pdf-a"
 upstream = "PDF/A output mode"
-status = "planned"
+status = "diverged"
 core = false
+reason = "v0.1 emits standard ISO 32000-1 PDF 1.7 only and does not claim PDF/A conformance per design/SPEC.md."
 
 [[ability]]
 id = "scripts"
 upstream = "Embedded PHP and PDF JavaScript options"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Embedded PHP execution and PDF JavaScript emission are permanently disabled per design/SPEC.md; enabling enable_php returns ErrUnsupported."
+tests = [
+    "security_test.go::TestUnsupportedFeaturesAndLifecycle",
+]
