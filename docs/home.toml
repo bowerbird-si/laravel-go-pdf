@@ -1,0 +1,124 @@
+# The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
+# docs/index.md. Keep the claims in step with the README; every example here is checked against it.
+
+tagline = "Render HTML5 and CSS to PDF 1.7 in Laravel for Go, with parity for barryvdh/laravel-dompdf."
+lead = "An independent pure-Go MIT HTML5, CSS Paged Media, and SVG to PDF 1.7 engine matching barryvdh/laravel-dompdf v3.1.2 across 119 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free pdf package directly."
+install = "go get github.com/bowerbird-si/laravel-go-pdf"
+
+[[feature]]
+title = "Pure-Go MIT engine"
+text = "Parses HTML5, CSS 2.1, CSS Paged Media, PNG, JPEG, SVG, and TrueType fonts into ISO 32000-1 PDF 1.7 with zero cgo and no PHP or browser subprocess."
+
+[[feature]]
+title = "Laravel views, disks, and responses"
+text = "Register `laravelpdf.New()`, render Laravel views with `LoadView`, save via `go.laravel.com/storage` disks, and return RFC 6266 / RFC 8187 `Download` and `Stream` `*web.Response` values."
+
+[[feature]]
+title = "Paged media, SVG, and bookmarks"
+text = "Supports ISO and North American paper sizes, custom `PaperRect` geometry, `@page` margin boxes with `counter(page)` and `counter(pages)`, inline `<svg>`, and opt-in heading outlines."
+
+[[feature]]
+title = "Fail-closed security and quotas"
+text = "Empty `Chroot` denies local reads, `os.OpenRoot` stops symlink escapes, the built-in resolver never fetches HTTP(S), and `ResourceLimits` bounds HTML, CSS, SVG, images, pages, and PDF size."
+
+[[feature]]
+title = "CSS background images"
+text = "Paint `background-image: url(...)` and `background` shorthand layers (PNG, JPEG, SVG, `data:` URIs) with repeat, position, and size controls sharing the `<img>` resolver, cache, and tile quotas."
+
+[[feature]]
+title = "Framework-free root package"
+text = "Import `github.com/bowerbird-si/laravel-go-pdf` directly for `Document`, `EngineOptions`, custom `ResourceResolver` implementations, and `ValidateRemoteURLWithAddresses` without pulling in Laravel."
+
+[[example]]
+title = "HTML to PDF with page numbers"
+text = "Render a multi-page A4 invoice with `@page` margin counters and document metadata."
+lang = "go"
+code = """
+html := `
+<style>
+  @page {
+    size: A4 portrait;
+    margin: 56pt 42pt;
+    @bottom-center { content: "Page " counter(page) " of " counter(pages); font-size: 9pt; }
+  }
+</style>
+<h1>Invoice 2026-0042</h1>
+<p>Total due: &euro;1,250.00</p>
+<div style="page-break-before: always"><h2>Payment Terms</h2><p>Net 30 days.</p></div>`
+
+doc := laravelpdf.LoadHTML(html)
+doc.SetPaperNamed("a4", pdf.OrientationPortrait)
+if err := doc.AddInfo("Title", "Invoice 2026-0042"); err != nil {
+	return err
+}
+
+res, err := doc.RenderResult(pdf.DefaultOutputOptions())
+// res.PageCount == 2, bytes.HasPrefix(res.Bytes, []byte("%PDF-1.7"))
+"""
+
+[[example]]
+title = "Laravel view to download or storage disk"
+text = "Render a registered view inside a route handler, persist to a configured storage disk, and return an RFC 8187 attachment download."
+lang = "go"
+code = """
+doc, err := laravelpdf.LoadViewWithMerge(
+	r,
+	"billing.invoice",
+	map[string]any{"id": "2026-0042"},
+	map[string]any{"status": "final"},
+)
+if err != nil {
+	return web.Fail(err)
+}
+
+// Persist to an explicit or configured Laravel storage disk.
+if _, err := doc.SaveContext(r, "invoices/2026-0042.pdf", "public"); err != nil {
+	return web.Fail(err)
+}
+
+// Attachment download with RFC 8187 UTF-8 filename and Content-Length.
+resp, err := doc.Download("Résumé 2026.pdf")
+"""
+
+[[example]]
+title = "Confined local assets and strict limits"
+text = "Scope local file reads to an explicit `Chroot`, escalate missing-asset diagnostics to errors, and cap page count with `ResourceLimits`."
+lang = "go"
+code = """
+cfg := laravelpdf.DefaultConfig()
+cfg.Chroot = []string{"/srv/app/public"}
+
+factory := laravelpdf.NewFactory(cfg)
+doc := factory.LoadHTML("<p>Bounded report</p>")
+doc.SetWarnings(true)
+doc.UpdateOptions(func(o *pdf.EngineOptions) {
+	o.Limits.MaxPages = 50
+})
+
+out, err := doc.Output()
+switch {
+case errors.Is(err, pdf.ErrLimitExceeded):
+	return err
+case errors.Is(err, pdf.ErrWarnings):
+	return err
+}
+_ = out
+"""
+
+[[example]]
+title = "CSS background image banner"
+text = "Paint a `background` shorthand banner from `MemoryResourceResolver` with fallback color, `no-repeat`, `center`, and `cover` clipping."
+lang = "go"
+code = """
+assets := pdf.NewMemoryResourceResolver()
+assets.Insert("banner.png", pngBytes)
+
+html := `
+<div style="height: 80pt; background: #e8eff5 url(banner.png) no-repeat center / cover">
+  Header
+</div>`
+
+doc := laravelpdf.LoadHTML(html)
+doc.SetResolver(assets)
+out, err := doc.Output()
+"""

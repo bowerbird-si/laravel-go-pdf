@@ -21,6 +21,7 @@ go get github.com/bowerbird-si/laravel-go-pdf
 package pdf_test
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/bowerbird-si/laravel-go-pdf"
@@ -28,7 +29,18 @@ import (
 
 // The quick start: the README shows this example, and CI runs it.
 func Example() {
-	fmt.Println(pdf.Version != "")
+	doc := pdf.NewDocument()
+	doc.SetPaperNamed("a4", pdf.OrientationPortrait).
+		LoadHTML("<h1>Quarterly Report</h1><p>Summary paragraph.</p>")
+	if err := doc.AddInfo("Title", "Quarterly Report"); err != nil {
+		panic(err)
+	}
+
+	out, err := doc.Output()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(bytes.HasPrefix(out, []byte("%PDF-1.7")))
 	// Output: true
 }
 ```
@@ -49,7 +61,16 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+Every deliberate difference is tracked in [`parity.toml`](parity.toml) alongside the 119 shared PHP fixtures and explained in [Migrating from PHP](docs/migrating-from-php.md):
+
+- **PDF encryption (`SetEncryption`)**: returns `pdf.ErrUnsupported` rather than silently emitting an unencrypted PDF.
+- **Embedded scripting (`enable_php`, `enable_javascript`)**: enabling `enable_php` returns `pdf.ErrUnsupported`; the serializer never emits PDF `/JavaScript` or `/Launch` actions.
+- **Engine escape hatches and PDF/A**: `getDomPDF()`, PHP DOM/canvas callbacks, custom PHP `pdf_backend` classes, and PDF/A conformance mode are not exposed; the engine emits standard ISO 32000-1 PDF 1.7.
+- **Local `Chroot` and remote fetching**: an empty `Chroot` denies all local file reads (`os.OpenRoot` confinement), and the built-in `LocalResourceResolver` never opens outbound network sockets (wire a custom `ResourceResolver` backed by `ValidateRemoteURLWithAddresses`).
+- **Filename control characters**: `Download` and `Stream` reject `\r`, `\n`, `\0`, `/`, and `\` with `pdf.ErrInvalidFilename` rather than percent-encoding control characters.
+- **Legacy `DOMPDF_*` defines and font subsetting**: use typed `laravelpdf.Config` / `PDF_*` env vars instead of PHP defines; `EnableFontSubsetting` is accepted for compatibility while eligible TrueType fonts are embedded in full with `/ToUnicode` CMaps.
+- **CSS background-image safety caps**: degenerate tiles (`< 0.01 pt`) and grids exceeding 4,096 tiles per box fragment or 16,384 tiles per document are skipped silently; multiple layers, CSS gradients, `background-attachment`, `background-clip`, and `background-origin` are ignored.
+- **Extensions over PHP**: supports plain confined paths in `LoadFile` without `file://`, CSS `@page` margin boxes (`counter(page)` / `counter(pages)`), inline `<svg>`, and opt-in heading bookmarks (`SetOutline(true)`).
 
 ## Installation and configuration
 
