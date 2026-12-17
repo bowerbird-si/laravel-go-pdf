@@ -6,7 +6,7 @@ Install `laravel-go-pdf`, register `laravelpdf.New()`, configure `PDF_*` setting
 
 | Import path | Framework dependency | Default paper | Use when |
 | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-pdf/laravelpdf` | `go.laravel.com` v0.3.0 | A4 portrait | Rendering views, saving to Laravel storage disks, or returning `*web.Response` HTTP downloads/streams. |
+| `github.com/bowerbird-si/laravel-go-pdf/laravelpdf` | `go.laravel.com` v0.4.0 | A4 portrait | Rendering views, saving to Laravel storage disks, or returning `*web.Response` HTTP downloads/streams. |
 | `github.com/bowerbird-si/laravel-go-pdf` (`pdf`) | none | Letter portrait | Generating PDFs from HTML in a CLI, worker, or non-Laravel service (32-bit clean, zero cgo). |
 
 Both packages produce standard ISO 32000-1 PDF 1.7 bytes in memory with zero cgo, no PHP runtime, and no headless browser. The core engine depends only on the Go standard library, `golang.org/x/net` (BSD-3-Clause, HTML5 parsing), and `golang.org/x/text` (BSD-3-Clause, legacy character encodings).

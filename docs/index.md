@@ -36,5 +36,5 @@ Community package, not affiliated with Laravel.
 ## Packages, dependencies, and design documents
 
 - `github.com/bowerbird-si/laravel-go-pdf` (`pdf`) provides the framework-free HTML5/CSS/SVG/image to PDF 1.7 engine (`Document`, `EngineOptions`, `ResourceLimits`, `ResourceResolver`). Its only non-stdlib dependencies are `golang.org/x/net` (BSD-3-Clause, HTML5 parser) and `golang.org/x/text` (BSD-3-Clause, input character encodings), with zero cgo.
-- `github.com/bowerbird-si/laravel-go-pdf/laravelpdf` provides `Package`, `Config`, `Factory`, `Pdf`, `ViewRenderer`, Laravel storage disk saving, and `*web.Response` download/stream helpers built on `go.laravel.com` v0.3.0 (MIT).
+- `github.com/bowerbird-si/laravel-go-pdf/laravelpdf` provides `Package`, `Config`, `Factory`, `Pdf`, `ViewRenderer`, Laravel storage disk saving, and `*web.Response` download/stream helpers built on `go.laravel.com` v0.4.0 (MIT).
 - Detailed specification, threat analysis, and parity tracking live in [design/SPEC.md](../design/SPEC.md), [design/threat-model.md](../design/threat-model.md), [parity.toml](../parity.toml), and [SECURITY.md](../SECURITY.md).
