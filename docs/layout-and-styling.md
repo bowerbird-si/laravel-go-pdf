@@ -186,3 +186,7 @@ Set `doc.SetOutline(true)` (or `PDF_ENABLE_OUTLINE=true`) to generate a nested P
 - Calling `OutputWithOptions(pdf.OutputOptions{Compress: false})` serializes uncompressed PDF content streams (useful for inspecting raw PDF operators in tests) without re-running layout.
 - Calling `RenderResult(pdf.DefaultOutputOptions())` returns `pdf.RenderResult{Bytes, PageCount, MediaBoxes, Diagnostics}`.
 - Changing the HTML source, paper size, base context, resolver, fonts, outline flag, warnings flag, or any engine option automatically invalidates the cache.
+
+## Newlines in preformatted text
+
+The HTML5 parser drops one newline immediately after `<pre>` or `<listing>`. PHP Dompdf preserves that initial newline. If a stray table tag such as `<caption>` intervenes outside a table, the following newline belongs to the text. Both renderers place the next word on the second line in `<pre><caption>` followed by a newline and the word. Use explicit rows and cells for tables. PHP Dompdf can reject a cell inside a caption.

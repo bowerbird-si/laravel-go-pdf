@@ -6,6 +6,14 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Preserve a line break after an ignored table start tag in `pre` or `listing`. Correct the exported `Version` constant to match the release.
+
+### Migration from 0.3
+
+Before, `<pre><caption>` followed by a newline and text placed the text on the first line. Now the text starts on the second line. Remove the stray table tag to keep the first-line layout. Update comparisons with the old `Version` value of `"0.1.0"` to use `"0.4.0"`.
+
 ## [0.3.0] - 2026-12-28
 
 Requires `go.laravel.com` v0.7.0 (was v0.4.0).

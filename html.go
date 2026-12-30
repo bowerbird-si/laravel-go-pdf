@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -289,7 +290,8 @@ func parseHTML(src string, limits ResourceLimits, convertEntities bool) (*domTre
 
 	// Preflight token scan to bound nesting depth, node count, attributes, and
 	// payload BEFORE invoking golang.org/x/net/html's tree builder.
-	if err := preflightHTMLTokens(prepared, limits); err != nil {
+	prepared, err := preflightHTMLTokens(prepared, limits)
+	if err != nil {
 		return nil, err
 	}
 
@@ -417,7 +419,12 @@ func parseHTML(src string, limits ResourceLimits, convertEntities bool) (*domTre
 
 // preflightHTMLTokens scans raw HTML tokens to reject extreme node counts,
 // nesting depth, attribute floods, and runaway payloads BEFORE building the DOM tree.
-func preflightHTMLTokens(src string, limits ResourceLimits) error {
+func preflightHTMLTokens(src string, limits ResourceLimits) (string, error) {
+	// x/net/html drops a leading newline even when an ignored table tag
+	// intervenes after pre or listing. Supply a disposable LF only there.
+	var fixed strings.Builder
+	var offset, start int
+	var pre, ignored bool
 	z := html.NewTokenizer(strings.NewReader(src))
 	tokens := 0
 	payload := 0
@@ -436,14 +443,20 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 
 	for {
 		tt := z.Next()
+		pos := offset
+		offset += len(z.Raw())
 		switch tt {
 		case html.ErrorToken:
-			return nil
+			if start == 0 {
+				return src, nil
+			}
+			fixed.WriteString(src[start:])
+			return fixed.String(), nil
 		case html.StartTagToken, html.SelfClosingTagToken:
 			lastWasText = false
 			tokens++
 			if tokens > maxTokens {
-				return newError(ErrLimitExceeded, "HTML node count exceeded limit")
+				return "", newError(ErrLimitExceeded, "HTML node count exceeded limit")
 			}
 			rawTag, hasAttr := z.TagName()
 			tag := strings.ToLower(string(rawTag))
@@ -453,11 +466,11 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 				k, v, hasAttr = z.TagAttr()
 				attrCount++
 				if attrCount > limits.MaxHTMLAttributes {
-					return newError(ErrLimitExceeded, "HTML per-element attribute count exceeded limit")
+					return "", newError(ErrLimitExceeded, "HTML per-element attribute count exceeded limit")
 				}
 				add := len(k) + len(v)
 				if add > limits.MaxHTMLPayloadBytes-payload {
-					return newError(ErrLimitExceeded, "HTML text and attribute payload exceeded limit")
+					return "", newError(ErrLimitExceeded, "HTML text and attribute payload exceeded limit")
 				}
 				payload += add
 			}
@@ -470,15 +483,24 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 					break
 				}
 			}
+			switch tag {
+			case "pre", "listing":
+				pre, ignored = !inForeign && !slices.Contains(openTags, "table"), false
+			case "caption", "col", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th":
+				ignored = pre
+			default:
+				pre, ignored = false, false
+			}
 			shouldPush := !isHTMLVoidTag(tag) && (tt == html.StartTagToken || !inForeign)
 			if shouldPush {
 				openTags = applyHTMLImplicitClose(openTags, tag)
 				openTags = append(openTags, tag)
 				if len(openTags) > preflightMaxDepth {
-					return newError(ErrLimitExceeded, "HTML element nesting depth exceeded limit")
+					return "", newError(ErrLimitExceeded, "HTML element nesting depth exceeded limit")
 				}
 			}
 		case html.EndTagToken:
+			pre, ignored = false, false
 			lastWasText = false
 			rawTag, _ := z.TagName()
 			tag := strings.ToLower(string(rawTag))
@@ -490,22 +512,31 @@ func preflightHTMLTokens(src string, limits ResourceLimits) error {
 			}
 		case html.TextToken:
 			t := z.Text()
+			if ignored && len(t) > 0 && t[0] == '\n' {
+				fixed.WriteString(src[start:pos])
+				fixed.WriteByte('\n')
+				start = pos
+			}
+			pre, ignored = false, false
 			if len(t) > limits.MaxHTMLPayloadBytes-payload {
-				return newError(ErrLimitExceeded, "HTML text and attribute payload exceeded limit")
+				return "", newError(ErrLimitExceeded, "HTML text and attribute payload exceeded limit")
 			}
 			payload += len(t)
 			if len(t) > 0 && !lastWasText {
 				tokens++
 				if tokens > maxTokens {
-					return newError(ErrLimitExceeded, "HTML node count exceeded limit")
+					return "", newError(ErrLimitExceeded, "HTML node count exceeded limit")
 				}
 				lastWasText = true
 			}
+		case html.DoctypeToken:
+			pre, ignored = false, false
 		case html.CommentToken:
+			pre, ignored = false, false
 			lastWasText = false
 			tokens++
 			if tokens > maxTokens {
-				return newError(ErrLimitExceeded, "HTML node count exceeded limit")
+				return "", newError(ErrLimitExceeded, "HTML node count exceeded limit")
 			}
 		}
 	}
