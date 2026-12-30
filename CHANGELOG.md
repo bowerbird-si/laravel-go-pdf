@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Changed
 
 - **Breaking:** `SetEncryption` now writes PDF 2.0 with AES-256 revision 6. A rejected request blocks output.
