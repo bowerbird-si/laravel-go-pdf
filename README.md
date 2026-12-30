@@ -4,12 +4,12 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-pdf/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-pdf/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-pdf) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-pdf/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20119%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE) [![Discord](https://img.shields.io/badge/community-Discord-5865F2?style=flat&logo=discord)](https://bowerbird.si/community)
 <!-- /kit:badges -->
 
-Go port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf): render HTML to PDF 1.7 in Laravel for Go. Community package, not affiliated with Laravel.
+Go port of [`barryvdh/laravel-dompdf`](https://github.com/barryvdh/laravel-dompdf): render HTML to PDF in Laravel for Go. Community package, not affiliated with Laravel.
 
 It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
 that PHP itself generates.
 
-**Status:** alpha (`v0.1.0`).
+**Status:** alpha.
 
 ## Quick start
 
@@ -63,12 +63,12 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 Every deliberate difference is tracked in [`parity.toml`](parity.toml) alongside the 119 shared PHP fixtures and explained in [Migrating from PHP](docs/migrating-from-php.md):
 
-- **PDF encryption (`SetEncryption`)**: returns `pdf.ErrUnsupported` rather than silently emitting an unencrypted PDF.
+- **PDF encryption (`SetEncryption`)**: writes PDF 2.0 with AES-256 revision 6. See [passwords and permissions](docs/security.md#active-content-headers-and-encryption).
 - **Embedded scripting (`enable_php`, `enable_javascript`)**: enabling `enable_php` returns `pdf.ErrUnsupported`; the serializer never emits PDF `/JavaScript` or `/Launch` actions.
-- **Engine escape hatches and PDF/A**: `getDomPDF()`, PHP DOM/canvas callbacks, custom PHP `pdf_backend` classes, and PDF/A conformance mode are not exposed; the engine emits standard ISO 32000-1 PDF 1.7.
+- **Engine escape hatches and PDF/A**: `getDomPDF()`, PHP DOM/canvas callbacks, custom PHP `pdf_backend` classes, and PDF/A conformance mode are not exposed; unencrypted output uses PDF 1.7.
 - **Local `Chroot` and remote fetching**: an empty `Chroot` denies all local file reads (`os.OpenRoot` confinement), and the built-in `LocalResourceResolver` never opens outbound network sockets (wire a custom `ResourceResolver` backed by `ValidateRemoteURLWithAddresses`).
 - **Filename control characters**: `Download` and `Stream` reject `\r`, `\n`, `\0`, `/`, and `\` with `pdf.ErrInvalidFilename` rather than percent-encoding control characters.
-- **Legacy `DOMPDF_*` defines and font subsetting**: use typed `laravelpdf.Config` / `PDF_*` env vars instead of PHP defines; `EnableFontSubsetting` is accepted for compatibility while eligible TrueType fonts are embedded in full with `/ToUnicode` CMaps.
+- **Legacy `DOMPDF_*` defines and font subsetting**: use typed `laravelpdf.Config` / `PDF_*` env vars instead of PHP defines; set `EnableFontSubsetting` to remove unused TrueType outlines while retaining composite components and the `/ToUnicode` map.
 - **CSS background-image safety caps**: degenerate tiles (`< 0.01 pt`) and grids exceeding 4,096 tiles per box fragment or 16,384 tiles per document are skipped silently; multiple layers, CSS gradients, `background-attachment`, `background-clip`, and `background-origin` are ignored.
 - **Paper geometry (`statement` and custom landscape origin)**: `statement` resolves to `396 × 612 pt` (half-letter) rather than falling back to Letter, and non-zero-origin custom landscape rectangles rotate around their retained lower-left origin `(x1, y1)`.
 - **Extensions over PHP**: supports plain confined paths in `LoadFile` without `file://`, CSS `@page` margin boxes (`counter(page)` / `counter(pages)`), inline `<svg>`, and opt-in heading bookmarks (`SetOutline(true)`).
@@ -86,7 +86,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-pdf/blob/main/docs/in
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-26 tests · 119 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
+31 tests · 119 PHP fixtures · 4 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -1217,16 +1217,7 @@ func (e *layoutEngine) layoutBlock(nodeID int, style computedStyle, availX, avai
 		return nil
 	}
 
-	// Resolve block width.
-	outerW := availW - style.margin.left - style.margin.right
-	if style.width.kind == lengthPt && style.width.value > 0 {
-		outerW = style.width.value + style.padding.left + style.padding.right + style.borderLeft.width + style.borderRight.width
-	} else if style.width.kind == lengthPercent && style.width.value > 0 {
-		outerW = availW * (style.width.value / 100.0)
-	}
-	if outerW < 1.0 {
-		outerW = 1.0
-	}
+	outerW := style.blockWidth(availW)
 	boxX := availX + style.margin.left
 	contentX := boxX + style.borderLeft.width + style.padding.left
 	contentW := math.Max(1.0, outerW-style.borderLeft.width-style.borderRight.width-style.padding.left-style.padding.right)
@@ -1247,7 +1238,7 @@ func (e *layoutEngine) layoutBlock(nodeID int, style computedStyle, availX, avai
 
 	e.curY += style.margin.top
 	if style.height.kind == lengthPt && style.height.value > 0 && e.pageHasContent {
-		totalH := style.height.value + style.padding.top + style.padding.bottom + style.borderTop.width + style.borderBottom.width
+		totalH := style.blockHeight()
 		if totalH <= e.pageContentHeight() && e.curY+totalH > e.pageContentBottom()+0.5 {
 			if err := e.advancePage(); err != nil {
 				return err
@@ -1341,7 +1332,7 @@ func (e *layoutEngine) layoutBlock(nodeID int, style computedStyle, availX, avai
 	}
 
 	if style.height.kind == lengthPt && style.height.value > 0 && e.curPage == startPage {
-		minEnd := startY + style.borderTop.width + style.padding.top + style.height.value
+		minEnd := startY + style.blockHeight() - style.padding.bottom - style.borderBottom.width
 		if e.curY < minEnd {
 			e.curY = minEnd
 		}
@@ -1361,9 +1352,41 @@ func (e *layoutEngine) layoutBlock(nodeID int, style computedStyle, availX, avai
 	return nil
 }
 
+func (s computedStyle) blockWidth(available float64) float64 {
+	edges := s.padding.left + s.padding.right + s.borderLeft.width + s.borderRight.width
+	width := available - s.margin.left - s.margin.right
+	if s.width.value > 0 {
+		switch s.width.kind {
+		case lengthPt:
+			width = s.width.value
+			if s.boxSizing != "border-box" {
+				width += edges
+			}
+		case lengthPercent:
+			width = available * s.width.value / 100
+			// Preserve the existing percentage layout when box-sizing is omitted.
+			if s.boxSizing == "content-box" {
+				width += edges
+			}
+		}
+	}
+	if s.boxSizing == "border-box" {
+		width = math.Max(edges, width)
+	}
+	return math.Max(1, width)
+}
+
+func (s computedStyle) blockHeight() float64 {
+	edges := s.padding.top + s.padding.bottom + s.borderTop.width + s.borderBottom.width
+	if s.boxSizing == "border-box" {
+		return math.Max(edges, s.height.value)
+	}
+	return s.height.value + edges
+}
+
 func (e *layoutEngine) estimateBlockHeight(nodeID int, style computedStyle, contentW float64) (float64, error) {
 	if style.height.kind == lengthPt && style.height.value > 0 {
-		return style.height.value + style.padding.top + style.padding.bottom + style.borderTop.width + style.borderBottom.width, nil
+		return style.blockHeight(), nil
 	}
 	h := style.padding.top + style.padding.bottom + style.borderTop.width + style.borderBottom.width
 	var inlineBuf []inlineItem
@@ -1399,7 +1422,7 @@ func (e *layoutEngine) estimateBlockHeight(nodeID int, style computedStyle, cont
 				if err := flushDry(); err != nil {
 					return 0, err
 				}
-				cw := math.Max(1.0, contentW-cs.margin.left-cs.margin.right-cs.padding.left-cs.padding.right-cs.borderLeft.width-cs.borderRight.width)
+				cw := math.Max(1.0, cs.blockWidth(contentW)-cs.padding.left-cs.padding.right-cs.borderLeft.width-cs.borderRight.width)
 				ch, err := e.estimateBlockHeight(childID, cs, cw)
 				if err != nil {
 					return 0, err

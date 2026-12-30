@@ -314,10 +314,6 @@ func renderLegacyMenu() ([]byte, error) {
 	}
 	_ = uncompressed // contains literal PDF operators without /FlateDecode
 
-	// Unsupported features fail explicitly rather than degrading silently.
-	if err := doc.SetEncryption("user", "owner", []string{"print"}); !errors.Is(err, pdf.ErrUnsupported) {
-		return nil, fmt.Errorf("expected ErrUnsupported, got %v", err)
-	}
 	return compressed, nil
 }
 ```

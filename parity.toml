@@ -138,9 +138,9 @@ id = "encryption"
 upstream = "setEncryption — PDF passwords and permissions"
 status = "diverged"
 core = false
-reason = "Deferred beyond v0.1 per design/SPEC.md; SetEncryption returns ErrUnsupported instead of emitting an unencrypted document."
+reason = "PDF 2.0 AES-256 revision 6 only. Both passwords must be distinct, nonempty printable ASCII."
 tests = [
-    "security_test.go::TestUnsupportedFeaturesAndLifecycle",
+    "output_internal_test.go::TestRevision6Output",
     "laravelpdf/cookbook_test.go::TestCookbookConfinedAssetsStrictWarningsAndLimits",
 ]
 
@@ -240,7 +240,8 @@ id = "font-subsetting"
 upstream = "enable_font_subsetting"
 status = "diverged"
 core = false
-reason = "The option is accepted for compatibility but is a no-op. Embeddable TrueType fonts are included in full."
+reason = "Opt-in TrueType subsets retain glyph IDs. Fonts that forbid subsetting stay whole."
+tests = ["output_internal_test.go::TestSubsetCompositeGlyphs"]
 
 [[ability]]
 id = "chroot"

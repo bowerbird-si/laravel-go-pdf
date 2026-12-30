@@ -62,7 +62,7 @@ type Config struct {
 	// PHP equivalent: config('dompdf.options.font_height_ratio').
 	FontHeightRatio float64
 
-	// EnableFontSubsetting is accepted for config compatibility (PDF_FONT_SUBSETTING, default false).
+	// EnableFontSubsetting removes unused TrueType outlines when permitted (PDF_FONT_SUBSETTING, default false).
 	// PHP equivalent: config('dompdf.options.enable_font_subsetting').
 	EnableFontSubsetting bool
 

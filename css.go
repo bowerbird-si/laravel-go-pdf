@@ -162,6 +162,7 @@ const (
 )
 
 type computedStyle struct {
+	boxSizing       string
 	display         cssDisplay
 	margin          edges
 	padding         edges
@@ -1166,6 +1167,11 @@ func applyDeclaration(decl *cssDeclaration, style *computedStyle, em, rootEm, dp
 	case "background":
 		if decl.bgShort != nil {
 			applyBackgroundShorthand(decl.bgShort, style, em, rootEm, dpi, base)
+		}
+	case "box-sizing":
+		switch v := strings.ToLower(val); v {
+		case "border-box", "content-box":
+			style.boxSizing = v
 		}
 	case "width":
 		if l, ok := parseCSSLength(val, em, rootEm, dpi, false); ok {

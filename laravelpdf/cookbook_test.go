@@ -2,7 +2,6 @@ package laravelpdf_test
 
 import (
 	"bytes"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -76,8 +75,10 @@ func TestCookbookConfinedAssetsStrictWarningsAndLimits(t *testing.T) {
 		t.Fatalf("unexpected response status=%d ct=%q", resp.Status, resp.Header.Get("Content-Type"))
 	}
 
-	// Verify SetEncryption returns explicit ErrUnsupported.
-	if err := doc.SetEncryption("user", "owner", nil); !errors.Is(err, pdf.ErrUnsupported) {
-		t.Fatalf("expected ErrUnsupported, got %v", err)
+	if err := doc.SetEncryption("user", "owner", nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := doc.Output(); err != nil || !bytes.Contains(data, []byte("/Encrypt ")) {
+		t.Fatalf("encrypted output: %v", err)
 	}
 }

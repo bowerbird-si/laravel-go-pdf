@@ -20,7 +20,7 @@ var (
 	// ErrUnsupportedEncoding reports an unrecognized or unsupported input character encoding.
 	ErrUnsupportedEncoding = errors.New("pdf: unsupported input encoding")
 
-	// ErrUnsupported reports a feature intentionally unsupported in this release (for example encryption or embedded PHP).
+	// ErrUnsupported reports a feature intentionally unsupported in this release (for example embedded PHP).
 	ErrUnsupported = errors.New("pdf: unsupported feature")
 
 	// ErrResourceDenied reports that local file or remote resource access was blocked by chroot, scheme, or remote policy.

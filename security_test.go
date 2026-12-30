@@ -170,11 +170,6 @@ func TestUnsupportedFeaturesAndLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrNoSourceLoaded, got %v", err)
 	}
 
-	// setEncryption returns ErrUnsupported.
-	if err := doc.SetEncryption("user", "owner", []string{"print"}); !errors.Is(err, pdf.ErrUnsupported) {
-		t.Fatalf("expected ErrUnsupported for SetEncryption, got %v", err)
-	}
-
 	// enable_php = true returns ErrUnsupported.
 	if err := doc.SetOption("enable_php", true); !errors.Is(err, pdf.ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for enable_php=true, got %v", err)

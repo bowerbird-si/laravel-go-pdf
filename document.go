@@ -27,6 +27,8 @@ type RenderResult struct {
 // PHP equivalent: the core rendering lifecycle of Barryvdh\DomPDF\PDF without
 // Laravel views, storage disks, or HTTP responses.
 type Document struct {
+	protection          *protection
+	protectionErr       error
 	hasSource           bool
 	sourceHTML          string
 	options             EngineOptions
@@ -419,12 +421,15 @@ func (d *Document) Info() DocumentInfo {
 	return d.info
 }
 
-// SetEncryption is intentionally unsupported in v0.1 and always returns [ErrUnsupported]
-// rather than silently returning an unencrypted document.
-//
-// PHP equivalent: Pdf::setEncryption.
+// SetEncryption requests PDF 2.0 AES-256 revision 6 (PHP: Pdf::setEncryption).
+// Supply distinct nonempty printable ASCII passwords of at most 127 bytes.
+// For example, []string{"print", "copy"} grants low-resolution printing and copying.
+// An invalid request blocks output until a valid request replaces it.
 func (d *Document) SetEncryption(userPassword, ownerPassword string, permissions []string) error {
-	return newError(ErrUnsupported, "PDF encryption (setEncryption) is not supported in v0.1")
+	d.hasCachedOutput = false
+	d.cachedOutput = nil
+	d.protection, d.protectionErr = protectionFor(userPassword, ownerPassword, permissions)
+	return d.protectionErr
 }
 
 // Diagnostics returns a copy of the warnings recorded during the most recent render.
@@ -510,17 +515,20 @@ func (d *Document) Render() error {
 	return nil
 }
 
-// Output renders on demand and returns the complete PDF 1.7 bytes using the document's compression setting.
+// Output renders on demand and returns the complete PDF bytes using the document's compression setting.
 //
 // PHP equivalent: Pdf::output.
 func (d *Document) Output() ([]byte, error) {
 	return d.OutputWithOptions(OutputOptions{Compress: d.options.Compress})
 }
 
-// OutputWithOptions renders on demand and returns the complete PDF 1.7 bytes with explicit [OutputOptions].
+// OutputWithOptions renders on demand and returns the complete PDF bytes with explicit [OutputOptions].
 //
 // PHP equivalent: Pdf::output(['compress' => ...]).
 func (d *Document) OutputWithOptions(outputOpts OutputOptions) ([]byte, error) {
+	if d.protectionErr != nil {
+		return nil, d.protectionErr
+	}
 	if d.laidOut == nil {
 		if err := d.Render(); err != nil {
 			return nil, err
@@ -534,7 +542,7 @@ func (d *Document) OutputWithOptions(outputOpts OutputOptions) ([]byte, error) {
 	}
 
 	info := d.Info()
-	data, err := writePDF(d.laidOut, info, d.options.EnableOutline, outputOpts, d.options.Limits.MaxOutputBytes)
+	data, err := writePDF(d.laidOut, info, d.options.EnableOutline, outputOpts, d.options.Limits.MaxOutputBytes, d.protection, d.options.EnableFontSubsetting)
 	if err != nil {
 		return nil, err
 	}

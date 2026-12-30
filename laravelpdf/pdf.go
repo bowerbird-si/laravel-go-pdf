@@ -321,7 +321,7 @@ func (p *Pdf) AddInfoMap(fields map[string]string) error { return p.doc.AddInfoM
 // Info returns the effective [pdf.DocumentInfo].
 func (p *Pdf) Info() pdf.DocumentInfo { return p.doc.Info() }
 
-// SetEncryption is intentionally unsupported in v0.1 and always returns [pdf.ErrUnsupported] (PHP: setEncryption).
+// SetEncryption requests AES-256 revision 6 with [pdf.Document.SetEncryption] (PHP: setEncryption).
 func (p *Pdf) SetEncryption(userPassword, ownerPassword string, permissions []string) error {
 	return p.doc.SetEncryption(userPassword, ownerPassword, permissions)
 }

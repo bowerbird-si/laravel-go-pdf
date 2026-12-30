@@ -162,7 +162,7 @@ type EngineOptions struct {
 	DefaultPaperOrientation Orientation
 	// FontHeightRatio is the normal line-height multiplier (options.font_height_ratio). Default: 1.1.
 	FontHeightRatio float64
-	// EnableFontSubsetting is accepted for configuration compatibility; embeddable TrueType fonts are included in full.
+	// EnableFontSubsetting embeds used TrueType outlines and their components when permitted.
 	EnableFontSubsetting bool
 	// ConvertEntities enables compatibility substitution for &euro; and &pound;. Default: true.
 	ConvertEntities bool

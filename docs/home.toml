@@ -1,13 +1,13 @@
 # The package's home page on oss.bowerbird.si (the docs site reads it at a pinned commit). The docs overview is
 # docs/index.md. Keep the claims in step with the README; every example here is checked against it.
 
-tagline = "Render HTML5 and CSS to PDF 1.7 in Laravel for Go, with parity for barryvdh/laravel-dompdf."
-lead = "An independent pure-Go MIT HTML5, CSS Paged Media, and SVG to PDF 1.7 engine matching barryvdh/laravel-dompdf v3.1.2 across 119 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free pdf package directly."
+tagline = "Render HTML5 and CSS to PDF in Laravel for Go, with parity for barryvdh/laravel-dompdf."
+lead = "An independent pure-Go MIT HTML5, CSS Paged Media, and SVG to PDF engine matching barryvdh/laravel-dompdf v3.1.2 across 119 PHP fixtures. Render Laravel views, save to storage disks, return safe HTTP responses, or embed the framework-free pdf package directly."
 install = "go get github.com/bowerbird-si/laravel-go-pdf"
 
 [[feature]]
 title = "Pure-Go MIT engine"
-text = "Parses HTML5, CSS 2.1, CSS Paged Media, PNG, JPEG, SVG, and TrueType fonts into ISO 32000-1 PDF 1.7 with zero cgo and no PHP or browser subprocess."
+text = "Parses HTML5, CSS 2.1, CSS Paged Media, PNG, JPEG, SVG, and TrueType fonts into PDF 1.7 or encrypted PDF 2.0 with zero cgo and no PHP or browser subprocess."
 
 [[feature]]
 title = "Laravel views, disks, and responses"

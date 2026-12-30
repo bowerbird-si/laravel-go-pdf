@@ -65,8 +65,8 @@ re-running layout.
   font dir entries, and 32 MiB font dir bytes.
 - **Background tiling quota:** Degenerate tiles (`< 0.01 pt`) and grids exceeding 4,096 tiles per
   box fragment or 16,384 document-wide are skipped silently.
-- **Active content and encryption:** `enable_php = true` and `SetEncryption` return
-  `ErrUnsupported`. PDF `/JavaScript` and `/Launch` actions are never emitted. SVG DTD directives
+- **Active content and encryption:** `enable_php = true` returns `ErrUnsupported`.
+  `SetEncryption` selects AES-256 revision 6. PDF `/JavaScript` and `/Launch` actions are never emitted. SVG DTD directives
   are rejected.
 
 ## Provenance / Session Log

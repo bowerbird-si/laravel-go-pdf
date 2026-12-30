@@ -565,6 +565,7 @@ func (c *fontDirectoryCache) registerFonts(options *EngineOptions, fonts *fontRe
 // --- Pure-Go minimal SFNT / TrueType parser with fail-closed OS/2 checks ---
 
 type sfntFont struct {
+	tables         map[string][]byte
 	unitsPerEm     uint16
 	ascender       int16
 	descender      int16
@@ -704,6 +705,7 @@ func parseSFNT(data []byte) (*sfntFont, string) {
 	isItalic := (fsSelection & (0x0001 | 0x0200)) != 0
 
 	f := &sfntFont{
+		tables:      tables,
 		unitsPerEm:  unitsPerEm,
 		ascender:    ascender,
 		descender:   descender,

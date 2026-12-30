@@ -6,6 +6,18 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `SetEncryption` now writes PDF 2.0 with AES-256 revision 6. A rejected request blocks output.
+- **Breaking:** `EnableFontSubsetting` now removes unused TrueType outlines where permitted.
+- **Breaking:** Explicit `box-sizing` affects block layout.
+
+### Migration from 0.4
+
+Replace checks for `ErrUnsupported` with normal error handling on `SetEncryption`.
+Supply two distinct nonempty printable ASCII passwords. Create a separate document for plaintext.
+Keep `EnableFontSubsetting` false for full fonts. Remove `box-sizing` declarations to retain prior block sizing.
+
 ## [0.4.0] - 2026-12-30
 
 ### Changed

@@ -135,7 +135,17 @@ Recoverable issues during rendering (missing or denied optional images/styleshee
 - **No embedded scripting:** `enable_php = true` returns `pdf.ErrUnsupported`. The PDF serializer never emits `/JavaScript` or `/Launch` actions, and external URI annotations permit only `http://`, `https://`, and `mailto:` link schemes.
 - **No XXE or SVG scripts:** SVG XML parsing runs with `Strict: true` and `Entity: map[string]string{}` (rejecting custom DTD entity expansion and external entities) and ignores `<script>` and `<foreignObject>`.
 - **Header-injection defense:** `Download` and `Stream` validate filenames via `pdf.ValidateFilename`, rejecting `\r`, `\n`, `\0`, `/`, `\`, empty names, `.`, and `..` with `pdf.ErrInvalidFilename`.
-- **No silent plaintext fallback:** `SetEncryption` returns `pdf.ErrUnsupported` rather than silently returning an unencrypted PDF.
+- Call `SetEncryption(userPassword, ownerPassword, []string{"print", "copy"})` before output.
+  Use two different passwords, each 1–127 printable ASCII bytes. Keep the owner password private.
+  The user password opens the file with the requested permissions. Reader software enforces
+  permissions. They cannot prevent someone who can view the document from copying its contents.
+- The permission names are `print` (low resolution), `print-high-resolution`, `modify`, `copy`,
+  `annotate` (also `add`), `fill-forms`, `assemble`, and `accessibility` (always enabled).
+  A nil list grants only accessibility. RC4 and AES-128 are unsupported.
+- The encrypted file uses PDF 2.0 AES-256 revision 6. A failed request blocks output until
+  replaced with a valid request, including after loading new HTML. Create a fresh document for
+  plaintext output. Separate serializations use independent file keys. An unchanged document
+  can return a cached copy of the same encrypted file.
 
 ## Reporting security issues
 

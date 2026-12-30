@@ -103,7 +103,7 @@ This document identifies the security boundaries, trust assumptions, threats, an
 ### 6. Unencrypted output presented as encrypted
 
 - **Threat:** Returning plaintext PDF bytes when encryption was requested.
-- **Mitigation:** `SetEncryption` always returns `ErrUnsupported` in v0.1.
+- **Mitigation:** A request clears the output cache. An invalid request blocks serialization until replaced. Each serialization generates a file key and salts with `crypto/rand`. Streams and strings have independent IVs. The PDF key wrapping step alone uses the specified zero IV with a new salted key.
 
 ## Fuzzing coverage
 

@@ -14,18 +14,25 @@ import (
 const defaultProducer = "laravel-go-pdf"
 
 type pdfWriter struct {
-	buf      bytes.Buffer
-	offsets  map[int]int
-	maxObjID int
-	maxBytes int
+	encryption *pdfEncryption
+	buf        bytes.Buffer
+	offsets    map[int]int
+	maxObjID   int
+	maxBytes   int
 }
 
-func newPDFWriter(maxBytes int) *pdfWriter {
+func newPDFWriter(maxBytes int, p *protection) *pdfWriter {
 	w := &pdfWriter{
 		offsets:  make(map[int]int),
 		maxBytes: maxBytes,
 	}
-	w.buf.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+	if p != nil {
+		w.encryption = newEncryption(p)
+		w.buf.WriteString("%PDF-2.0")
+	} else {
+		w.buf.WriteString("%PDF-1.7")
+	}
+	w.buf.WriteString("\n%\xE2\xE3\xCF\xD3\n")
 	return w
 }
 
@@ -58,6 +65,12 @@ func (w *pdfWriter) writeObj(id int, body string) error {
 }
 
 func (w *pdfWriter) writeStreamObj(id int, dictEntries string, streamData []byte) error {
+	if w.encryption != nil {
+		if err := w.checkLimit(len(streamData) + 32); err != nil {
+			return err
+		}
+		streamData = w.encryption.encrypt(streamData)
+	}
 	if err := w.checkLimit(len(dictEntries) + len(streamData) + 64); err != nil {
 		return err
 	}
@@ -69,6 +82,14 @@ func (w *pdfWriter) writeStreamObj(id int, dictEntries string, streamData []byte
 }
 
 func (w *pdfWriter) finish(catalogID, infoID int) ([]byte, error) {
+	extra := ""
+	if e := w.encryption; e != nil {
+		ref := w.alloc()
+		if err := w.writeObj(ref, e.dictionary); err != nil {
+			return nil, err
+		}
+		extra = fmt.Sprintf(" /Encrypt %d 0 R /ID [<%X><%X>]", ref, e.id, e.id)
+	}
 	xrefOff := w.buf.Len()
 	count := w.maxObjID + 1
 	if err := w.checkLimit(count*20 + 128); err != nil {
@@ -80,8 +101,8 @@ func (w *pdfWriter) finish(catalogID, infoID int) ([]byte, error) {
 		off := w.offsets[id]
 		fmt.Fprintf(&w.buf, "%010d 00000 n \n", off)
 	}
-	fmt.Fprintf(&w.buf, "trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n",
-		count, catalogID, infoID, xrefOff)
+	fmt.Fprintf(&w.buf, "trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R%s >>\nstartxref\n%d\n%%%%EOF\n",
+		count, catalogID, infoID, extra, xrefOff)
 	if err := w.checkLimit(0); err != nil {
 		return nil, err
 	}
@@ -115,7 +136,14 @@ func zlibCompressBounded(src []byte, limit int) ([]byte, error) {
 	return lw.buf.Bytes(), nil
 }
 
-func encodePDFTextString(s string) string {
+func (w *pdfWriter) stringBytes(data []byte) string {
+	if w.encryption != nil {
+		return encodePDFHexString(w.encryption.encrypt(data))
+	}
+	return encodePDFLiteralString(data)
+}
+
+func (w *pdfWriter) textString(s string) string {
 	allASCII := true
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] > 0x7E {
@@ -124,18 +152,18 @@ func encodePDFTextString(s string) string {
 		}
 	}
 	if allASCII {
-		return encodePDFLiteralString([]byte(s))
+		return w.stringBytes([]byte(s))
 	}
 	// UTF-16BE with BOM as hex string per ISO 32000-1 §7.9.2.2.
 	u16s := utf16.Encode([]rune(s))
-	var b strings.Builder
-	b.Grow(6 + len(u16s)*4)
-	b.WriteString("<FEFF")
+	data := []byte{0xfe, 0xff}
 	for _, u := range u16s {
-		fmt.Fprintf(&b, "%04X", u)
+		data = append(data, byte(u>>8), byte(u))
 	}
-	b.WriteByte('>')
-	return b.String()
+	if w.encryption != nil {
+		return w.stringBytes(data)
+	}
+	return encodePDFHexString(data)
 }
 
 func encodePDFLiteralString(data []byte) string {
@@ -190,8 +218,8 @@ func fmtPDFNum(v float64) string {
 	return s
 }
 
-func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outputOpts OutputOptions, maxBytes int) ([]byte, error) {
-	w := newPDFWriter(maxBytes)
+func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outputOpts OutputOptions, maxBytes int, p *protection, subset bool) ([]byte, error) {
+	w := newPDFWriter(maxBytes, p)
 
 	catalogID := w.alloc()
 	pagesID := w.alloc()
@@ -517,25 +545,25 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 	var infoBuf strings.Builder
 	infoBuf.WriteString("<<")
 	if info.Title != "" {
-		fmt.Fprintf(&infoBuf, " /Title %s", encodePDFTextString(info.Title))
+		fmt.Fprintf(&infoBuf, " /Title %s", w.textString(info.Title))
 	}
 	if info.Author != "" {
-		fmt.Fprintf(&infoBuf, " /Author %s", encodePDFTextString(info.Author))
+		fmt.Fprintf(&infoBuf, " /Author %s", w.textString(info.Author))
 	}
 	if info.Subject != "" {
-		fmt.Fprintf(&infoBuf, " /Subject %s", encodePDFTextString(info.Subject))
+		fmt.Fprintf(&infoBuf, " /Subject %s", w.textString(info.Subject))
 	}
 	if info.Keywords != "" {
-		fmt.Fprintf(&infoBuf, " /Keywords %s", encodePDFTextString(info.Keywords))
+		fmt.Fprintf(&infoBuf, " /Keywords %s", w.textString(info.Keywords))
 	}
 	if info.Creator != "" {
-		fmt.Fprintf(&infoBuf, " /Creator %s", encodePDFTextString(info.Creator))
+		fmt.Fprintf(&infoBuf, " /Creator %s", w.textString(info.Creator))
 	}
 	producer := info.Producer
 	if producer == "" {
 		producer = defaultProducer
 	}
-	fmt.Fprintf(&infoBuf, " /Producer %s >>", encodePDFTextString(producer))
+	fmt.Fprintf(&infoBuf, " /Producer %s >>", w.textString(producer))
 	if err := w.writeObj(infoID, infoBuf.String()); err != nil {
 		return nil, err
 	}
@@ -614,7 +642,7 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 			fmt.Fprintf(&ab, "<< /Type /Annot /Subtype /Link /Rect [ %s %s %s %s ] /Border [ 0 0 0 ]",
 				fmtPDFNum(a.rect[0]), fmtPDFNum(a.rect[1]), fmtPDFNum(a.rect[2]), fmtPDFNum(a.rect[3]))
 			if a.isURI {
-				fmt.Fprintf(&ab, " /A << /Type /Action /S /URI /URI %s >> >>", encodePDFLiteralString([]byte(a.uri)))
+				fmt.Fprintf(&ab, " /A << /Type /Action /S /URI /URI %s >> >>", w.stringBytes([]byte(a.uri)))
 			} else {
 				fmt.Fprintf(&ab, " /A << /Type /Action /S /GoTo /D [ %d 0 R /XYZ %s %s null ] >> >>",
 					a.destPage, fmtPDFNum(a.destX), fmtPDFNum(a.destY))
@@ -639,6 +667,13 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 			continue
 		}
 		ef := doc.fonts.embedded[idx]
+		fontData, name := ef.data, ef.postscriptName
+		if subset {
+			if compact, ok := subsetTrueType(ef); ok {
+				fontData = compact
+				name = subsetTag(idx) + name
+			}
+		}
 		upm := float64(ef.unitsPerEm)
 		if upm < 1 {
 			upm = 1
@@ -646,7 +681,7 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 		scale := 1000.0 / upm
 
 		type0Body := fmt.Sprintf("<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [ %d 0 R ] /ToUnicode %d 0 R >>",
-			ef.postscriptName, refs.cid, refs.toUnicode)
+			name, refs.cid, refs.toUnicode)
 		if err := w.writeObj(refs.type0, type0Body); err != nil {
 			return nil, err
 		}
@@ -660,8 +695,8 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 		for _, gid := range gids {
 			fmt.Fprintf(&widthsBuf, "%d [ %d ] ", gid, ef.usedGlyphs[gid].w1000)
 		}
-		cidBody := fmt.Sprintf("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor %d 0 R /DW 500 /CIDToGIDMap /Identity /W [ %s] >>",
-			ef.postscriptName, refs.descriptor, widthsBuf.String())
+		cidBody := fmt.Sprintf("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry %s /Ordering %s /Supplement 0 >> /FontDescriptor %d 0 R /DW 500 /CIDToGIDMap /Identity /W [ %s] >>",
+			name, w.stringBytes([]byte("Adobe")), w.stringBytes([]byte("Identity")), refs.descriptor, widthsBuf.String())
 		if err := w.writeObj(refs.cid, cidBody); err != nil {
 			return nil, err
 		}
@@ -677,7 +712,7 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 			stemV = 120
 		}
 		descBody := fmt.Sprintf("<< /Type /FontDescriptor /FontName /%s /Flags %d /FontBBox [ %s %s %s %s ] /ItalicAngle %s /Ascent %s /Descent %s /CapHeight %s /StemV %d /FontFile2 %d 0 R >>",
-			ef.postscriptName, flags,
+			name, flags,
 			fmtPDFNum(float64(ef.bbox[0])*scale),
 			fmtPDFNum(float64(ef.bbox[1])*scale),
 			fmtPDFNum(float64(ef.bbox[2])*scale),
@@ -695,11 +730,11 @@ func writePDF(doc *laidOutDocument, info DocumentInfo, enableOutline bool, outpu
 		if err != nil {
 			return nil, err
 		}
-		compFont, err := zlibCompressBounded(ef.data, rem)
+		compFont, err := zlibCompressBounded(fontData, rem)
 		if err != nil {
 			return nil, err
 		}
-		if err := w.writeStreamObj(refs.fontFile2, fmt.Sprintf("/Filter /FlateDecode /Length1 %d", len(ef.data)), compFont); err != nil {
+		if err := w.writeStreamObj(refs.fontFile2, fmt.Sprintf("/Filter /FlateDecode /Length1 %d", len(fontData)), compFont); err != nil {
 			return nil, err
 		}
 
@@ -879,7 +914,7 @@ func writeOutlines(w *pdfWriter, rootRef int, entries []outlineEntry, pageIDs []
 			siblings = nodes[nodes[i].parent].children
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "<< /Title %s /Parent %d 0 R", encodePDFTextString(ent.title), parentRef)
+		fmt.Fprintf(&b, "<< /Title %s /Parent %d 0 R", w.textString(ent.title), parentRef)
 		pos := nodes[i].siblingIndex
 		if pos > 0 {
 			fmt.Fprintf(&b, " /Prev %d 0 R", nodes[siblings[pos-1]].refID)
