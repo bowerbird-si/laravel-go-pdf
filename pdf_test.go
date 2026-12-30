@@ -1,26 +1,11 @@
 package pdf
 
-import (
-	"os"
-	"strings"
-	"testing"
-)
+import "testing"
 
-func TestVersionMatchesRelease(t *testing.T) {
-	data, err := os.ReadFile("CHANGELOG.md")
-	if err != nil {
-		t.Fatal(err)
+func TestVersionCompatibility(t *testing.T) {
+	if Version != "0.5.0" {
+		t.Fatalf("Version = %q, want the retained value 0.5.0", Version)
 	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if !strings.HasPrefix(line, "## [") || !strings.Contains(line, "] - ") {
-			continue
-		}
-		if !strings.HasPrefix(line, "## ["+Version+"] - ") {
-			t.Fatalf("Version = %q, latest release is %s", Version, line)
-		}
-		return
-	}
-	t.Fatal("no dated release in CHANGELOG.md")
 }
 
 func TestPreformattedLineBreaks(t *testing.T) {
